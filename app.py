@@ -232,7 +232,8 @@ def separate(audio, start, end):
 def analyze(key: str, body: Analysis):
     info=fetch(key)
     start,end=body.start,min(info['duration'],body.end)
-    if not .25<=end-start<=180.0001 or 0<body.bpm<40:
+    # Decimal times such as 0.032 to 0.282 can lose precision in subtraction.
+    if not .25-1e-9<=end-start<=180.0001 or 0<body.bpm<40:
         raise HTTPException(422,'Select 0.25–180 seconds. Set 40–240 BPM or use Auto.')
     path=DATA/(info['asset']+'.wav')
     # Detect the tempo from the mix: isolated guitar may have no drums.

@@ -54,7 +54,15 @@ dialog .line{justify-content:space-between}
 dialog button.accent{background:#096d62;color:white}
 dialog label{font-size:13px;font-weight:600}
 dialog canvas{height:142px;border-radius:8px}
-.bounds{margin:14px 0}.bounds input{width:103px;margin-left:5px}
+/* Keep both handles reachable even when a short solo spans only a few pixels. */
+.regionTrack{position:relative;touch-action:none;user-select:none;margin:0 10px}
+.handle{position:absolute;transform:translateX(-50%);background:var(--mint);border:2px solid var(--dark);border-radius:7px;cursor:ew-resize;padding:7px 0;width:52px;text-align:center;font-size:12px;font-weight:750}
+.handle:hover,.handle:focus-visible{background:white;outline:3px solid #eb972e}
+#startHandle{top:-5px}#endHandle{bottom:-5px}
+.songTimes{display:flex;justify-content:space-between;margin:9px 10px 0;color:#4a6570;font-size:12px}
+.bounds{margin:10px 0 14px}.bounds input{width:106px;margin-left:5px;font-variant-numeric:tabular-nums}
+#regionHint{color:#ac331f;font-weight:600}
+#regionHint:empty{display:none}
 .fields{background:#edf4f4;padding:14px;border-radius:9px}
 .fields label{flex:1;min-width:122px}.fields input,.fields select{display:block;width:100%;margin-top:4px}
 #error{color:#ac331f;font-weight:650;margin-bottom:0}

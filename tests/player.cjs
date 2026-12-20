@@ -6,7 +6,7 @@ const demo=JSON.parse(fs.readFileSync('demo/solo.json','utf8'));
 Object.assign(demo,{duration:demo.end,id:'demo',version:0,peaks:[1,2,1]});
 class Element {
   constructor(){
-    this.value='';this.children=[];this.scrollLeft=0;this.options=[]; this.firstChild={setAttribute(){}};
+    this.value='';this.style={};this.children=[];this.scrollLeft=0;this.options=[]; this.firstChild={setAttribute(){}};
     this.classList={toggle(){},remove(){},add(){}};
     this.clientWidth=600;this.clientHeight=100;
   }
@@ -17,7 +17,10 @@ class Element {
   add(v){this.options.push(v);}
   replaceChildren(...items){this.options=items;}
   getContext(){return {setTransform(){},fillRect(){},clearRect(){}};}
-  getBoundingClientRect(){return {top:300,bottom:450};}
+  getBoundingClientRect(){return {top:300,bottom:450,left:10,width:this.clientWidth};}
+  setPointerCapture(id){this.captured=id;}
+  showModal(){this.open=true;}
+  close(){this.open=false;this.onclose?.();}
   focus(){}select(){}setCustomValidity(v){this.error=v;}
   set innerHTML(svg){
     for(const m of svg.matchAll(/id="([^"]+)"/g))nodes[m[1]]=new Element();
@@ -33,7 +36,7 @@ class Audio{
 }
 let nodes={};
 for(const m of fs.readFileSync('static/index.html','utf8').matchAll(/id="([^"]+)"/g))nodes[m[1]]=new Element();
-nodes.rate.value='100';
+nodes.rate.value='100';nodes.source.options=[{},{}];
 const ctx={
   Element,console,assert,Audio,Option:class{},URL,innerHeight:900,Blob,window:{addEventListener(){},scrollTo(){},scrollBy(){}},
   document:{getElementById:id=>nodes[id],querySelectorAll:()=>[],addEventListener(){}},
@@ -47,6 +50,54 @@ vm.runInContext(fs.readFileSync('static/app.js','utf8'),ctx);
 setImmediate(async()=>{
   await vm.runInContext(`(async()=>{
     assert.equal(bars(),8);
+    // Simulate a five-minute recording on a 600px waveform, offset by 10px.
+    take.duration=300;
+    $('region').onclick();
+    const start=$('start'),end=$('end'),run=$('run');
+    function draw(id,from,to){
+      const el=$(id),event={button:0,pointerId:5,clientX:from};
+      el.onpointerdown(event);
+      assert.equal(el.captured,5);
+      el.onpointermove({...event,clientX:to});
+      el.onpointerup({...event,clientX:to});
+      el.onpointermove({...event,clientX:to+8});
+    }
+    draw('overview',308,252);
+    assert.equal(start.value,'2:01.000');assert.equal(end.value,'2:29.000');
+    draw('startHandle',245,249);
+    assert.equal(start.value,'2:03.000');assert.equal(end.value,'2:29.000');
+    draw('endHandle',315,310);
+    assert.equal(end.value,'2:26.500');assert.equal(start.value,'2:03.000');
+    $('endHandle').onkeydown({key:'ArrowRight',preventDefault(){}});
+    assert.equal(end.value,'2:26.600');
+    $('startHandle').onkeydown({key:'ArrowLeft',shiftKey:true,preventDefault(){}});
+    assert.equal(start.value,'2:02.000');
+    draw('overview',10,610);
+    assert.equal(end.value,'3:00.000');
+    draw('startHandle',10,610);
+    assert.equal(start.value,'2:59.750');
+    for(const bad of ['','0:60','1:2','foo','-2','301','190','179.9']){
+      start.value=bad;start.oninput();
+      assert(run.disabled&&$('preview').disabled&&$('regionHint').textContent);
+    }
+    start.value='121.5';end.value='2:29.25';end.oninput();
+    assert.equal(passage.start,121.5);assert.equal(passage.end,149.25);
+    assert.equal(run.disabled,false);
+    await $('preview').onclick();assert.equal(preview.currentTime,121.5);
+    preview.currentTime=149;frame();assert(!preview.paused);
+    preview.currentTime=149.25;frame();assert(preview.paused);
+    start.value='2:01';end.value='2:29';end.oninput();
+    const originalApi=api;
+    let submitted;
+    api=async(path,options)=>{
+      if(path.endsWith('/analyze'))submitted=JSON.parse(options.body);
+      return originalApi(path,options);
+    };
+    await $('analysis').onsubmit({preventDefault(){}});
+    api=originalApi;
+    assert.equal(submitted.start,121);assert.equal(submitted.end,149);
+    assert.equal($('selection').open,false);
+    console.log('Passed region, handle, keyboard, time entry, preview and submission tests.');
     $('neckToggle').onclick();
     assert.equal($('neckPanel').hidden,false);
     assert.equal($('waveBox').hidden,true);

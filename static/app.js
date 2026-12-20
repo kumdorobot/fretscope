@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const strings = ['e','B','G','D','A','E'], tuning = [64,59,55,50,45,40];
 const mix = new Audio(), preview = new Audio();
 let take, player=mix, guideURL, hasDemucs=false, editing=false, selection=-1;
-let dirty=false, looping=false, dragStart=null, guideDirty=true;
+let dirty=false, looping=false, guideDirty=true;
 let past=[], future=[], previousBar=-1, lastHit=-1, cursorTime=0;
 const seconds = () => take.end-take.start;
 const step = () => 15/take.bpm;
@@ -150,51 +150,139 @@ window.ondrop=e=>{
   e.preventDefault();$('drop').hidden=true;
   if(!$('selection').open&&$('busy').hidden)upload(e.dataTransfer.files[0]);
 };
+// Keep the last valid selection on the waveform while a time is half typed.
+// All times in this dialog are absolute positions in the original recording.
+let passage, drag=null;
+function parseTime(value){
+  const text=value.trim();
+  if(/^(?:\d+\.?\d*|\.\d+)$/.test(text))return Number(text);
+  const clock=/^(\d+):([0-5]\d(?:\.\d+)?)$/.exec(text);
+  return clock ? Number(clock[1])*60+Number(clock[2]) : NaN;
+}
+function clockTime(t){
+  // Round before splitting so 59.9999 becomes 1:00.000.
+  const ms=Math.round(t*1000);
+  return Math.floor(ms/60000)+':'+((ms%60000)/1000).toFixed(3).padStart(6,'0');
+}
+function limits(edge){
+  return edge==='start' ? [Math.max(0,passage.end-180),passage.end-.25]
+                        : [passage.start+.25,Math.min(take.duration,passage.start+180)];
+}
 function showRegion(){
-  const a=+$('start').value,b=+$('end').value;
-  waveform('overview',a,b,preview.paused?a:preview.currentTime);
-  $('regionTime').textContent=stamp(a)+' – '+stamp(b)+'   ·   '+(b-a).toFixed(2)+' s';
+  const {start,end}=passage;
+  waveform('overview',start,end,preview.paused?start:preview.currentTime);
+  for(const edge of ['start','end']){
+    const handle=$(edge+'Handle'),[min,max]=limits(edge);
+    handle.style.left=100*passage[edge]/take.duration+'%';
+    handle.setAttribute('aria-valuemin',min);
+    handle.setAttribute('aria-valuemax',max);
+    handle.setAttribute('aria-valuenow',passage[edge]);
+    handle.setAttribute('aria-valuetext',clockTime(passage[edge]));
+  }
+  $('regionTime').textContent=(end-start).toFixed(2)+' s selected';
+}
+function setRegion(start,end,updateFields=true){
+  endPreview();
+  $('error').textContent='';
+  let error='';
+  if(!Number.isFinite(start)||!Number.isFinite(end))error='Enter each time as 2:01.5 or 121.5 seconds.';
+  else if(end>take.duration||start>take.duration)error='Times must be within the song ('+clockTime(take.duration)+').';
+  else if(end<=start)error='End must be later than Start.';
+  else if(end-start<.25-1e-9||end-start>180+1e-9)error='Select between 0.25 and 180 seconds.';
+  $('regionHint').textContent=error;
+  $('preview').disabled=$('run').disabled=Boolean(error);
+  $('regionTime').hidden=Boolean(error);
+  if(!error){
+    passage={start,end};
+    if(updateFields){
+      $('start').value=clockTime(start);
+      $('end').value=clockTime(end);
+    }
+  }
+  showRegion();
 }
 function endPreview(){preview.pause();$('preview').textContent='▶ Preview';}
 function chooseRegion(){
   stop();endPreview();preview.src=base()+'/audio/mix';preview.preload='metadata';
-  $('start').value=take.start;$('end').value=take.end;
-  $('start').max=$('end').max=take.duration;
+  $('songLength').textContent=clockTime(take.duration);
   $('bpm').value=take.notes.length?+take.bpm.toFixed(4):'';
   $('source').value=take.stem?'guitar':'mix';
   $('source').options[1].disabled=!hasDemucs&&!take.stem;
   $('stemInfo').textContent=hasDemucs?'Demucs separates guitar and backing locally. First use downloads the model and may take several minutes.':'Mix analysis is ready. Run setup-stems.sh in WSL to enable guitar and backing separation.';
-  $('error').textContent='';$('selection').showModal();showRegion();
+  $('selection').showModal();setRegion(take.start,take.end);
 }
 $('region').onclick=chooseRegion;
 $('close').onclick=()=>$('selection').close();
-$('selection').onclose=endPreview;
-$('start').oninput=$('end').oninput=()=>{endPreview();showRegion();};
-$('overview').onpointerdown=e=>{
-  endPreview();e.currentTarget.setPointerCapture(e.pointerId);
-  dragStart=fraction(e)*take.duration;
+$('selection').onclose=()=>{drag=null;endPreview();};
+$('start').oninput=$('end').oninput=()=>{
+  const start=parseTime($('start').value),end=parseTime($('end').value);
+  // The actual last sample may lie between two displayed milliseconds.
+  const atEnd=Math.abs(end-Math.round(take.duration*1000)/1000)<1e-9;
+  setRegion(start,atEnd?take.duration:end,false);
 };
-$('overview').onpointermove=e=>{
-  if(dragStart===null)return;
-  const t=fraction(e)*take.duration;
-  $('start').value=Math.min(t,dragStart).toFixed(3);
-  $('end').value=Math.min(take.duration,+Math.max(t,dragStart).toFixed(3));
-  showRegion();
-};
-$('overview').onlostpointercapture=()=>{dragStart=null;};
+function moveEdge(edge,time){
+  const [min,max]=limits(edge);
+  const t=time<=min?min:time>=max?max:clamp(Math.round(time*1000)/1000,min,max);
+  if(edge==='start')setRegion(t,passage.end);
+  else setRegion(passage.start,t);
+}
+function bindRegionDrag(el,edge){
+  el.onpointerdown=e=>{
+    if(drag||e.button!==0||$('close').disabled)return;
+    endPreview();
+    el.setPointerCapture(e.pointerId);
+    const {left,width}=$('overview').getBoundingClientRect();
+    const scale=take.duration/width;
+    // Use the distance dragged so grabbing the side of a handle won't jump.
+    drag={id:e.pointerId,x:e.clientX,scale,anchor:edge?passage[edge]:(e.clientX-left)*scale};
+  };
+  el.onpointermove=e=>{
+    if(!drag||drag.id!==e.pointerId)return;
+    const {x,scale,anchor}=drag;
+    const t=anchor+(e.clientX-x)*scale;
+    if(edge)return moveEdge(edge,t);
+    // Drawing a new range works in either direction, anywhere in the song.
+    const first=clamp(Math.round(anchor*1000)/1000,0,take.duration);
+    const last=clamp(Math.round(t*1000)/1000,first-180,first+180);
+    const start=clamp(Math.min(first,last),0,take.duration-.25);
+    setRegion(start,clamp(Math.max(first,last),start+.25,take.duration));
+  };
+  el.onpointerup=el.onpointercancel=el.onlostpointercapture=e=>{
+    if(drag?.id===e.pointerId)drag=null;
+  };
+  if(!edge)return;
+  el.onkeydown=e=>{
+    if($('close').disabled)return;
+    const delta={ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1}[e.key];
+    const [min,max]=limits(edge);
+    if(!delta&&e.key!=='Home'&&e.key!=='End')return;
+    e.preventDefault();
+    moveEdge(edge,e.key==='Home'?min:e.key==='End'?max:passage[edge]+delta*(e.shiftKey?1:.1));
+  };
+}
+bindRegionDrag($('overview'));
+bindRegionDrag($('startHandle'),'start');
+bindRegionDrag($('endHandle'),'end');
+preview.onended=()=>{endPreview();showRegion();};
 $('preview').onclick=async()=>{
   if(!preview.paused){endPreview();return;}
-  preview.currentTime=+$('start').value;
-  try{await preview.play();$('preview').textContent='Ⅱ Pause';}
-  catch(e){$('error').textContent=e.message;}
+  $('error').textContent='';
+  try{
+    preview.currentTime=passage.start;
+    await preview.play();
+    if(!preview.paused)$('preview').textContent='Ⅱ Pause';
+  }catch(e){
+    if(e.name!=='AbortError')$('error').textContent=e.message;
+  }
 };
 $('analysis').onsubmit=async e=>{
   e.preventDefault();endPreview();
-  if(!askLeave())return;
-  const data={};
-  for(const id of ['start','end','bpm','low','home'])data[id]=+$(id).value;
+  if($('run').disabled||!askLeave())return;
+  drag=null;
+  const data={...passage};
+  for(const id of ['bpm','low','home'])data[id]=+$(id).value;
   data.source=$('source').value;
-  $('run').disabled=$('close').disabled=true;
+  $('start').disabled=$('end').disabled=$('preview').disabled=$('run').disabled=$('close').disabled=true;
   $('selection').oncancel=e=>e.preventDefault();
   $('error').textContent=data.source==='guitar'?'Separating guitar and analyzing…':'Building your take…';
   try{
@@ -202,7 +290,10 @@ $('analysis').onsubmit=async e=>{
     await list();$('selection').close();await openTake(p);
     if(data.source==='blank')toggleEdit(true);
   }catch(e){$('error').textContent=e.message;}
-  finally{$('run').disabled=$('close').disabled=false;$('selection').oncancel=null;}
+  finally{
+    $('start').disabled=$('end').disabled=$('preview').disabled=$('run').disabled=$('close').disabled=false;
+    $('selection').oncancel=null;
+  }
 };
 
 // Each SVG bar is 16 equal columns. Use the same coordinates for drawing,
@@ -500,8 +591,8 @@ function syncPlayer(){
 function frame(){
   syncPlayer();
   if($('selection').open&&!preview.paused){
-    if(preview.currentTime>=+$('end').value)endPreview();
-    showRegion();
+    if(preview.currentTime>=passage.end)endPreview();
+    waveform('overview',passage.start,passage.end,preview.paused?passage.start:preview.currentTime);
   }
   requestAnimationFrame(frame);
 }

@@ -84,6 +84,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(origin,c.get('/api/takes/demo').json())
         self.assertEqual(c.post(url,json=dict(data,end=.1)).status_code,422)
 
+    def test_minimum_passage(self):
+        # Subtracting these two floats gives slightly less than 0.25.
+        data=dict(start=.032,end=.282,low=52,bpm=120,home=10,source='blank')
+        url='/api/takes/demo/analyze'
+        self.client.post(url,json=data).raise_for_status()
+        self.assertEqual(self.client.post(url,json=dict(data,end=.281)).status_code,422)
+
     def test_import_formats(self):
         original=app.DATA/(self.client.get('/api/takes/demo').json()['asset']+'.wav')
         for fmt in ('mp3','wav','flac'):

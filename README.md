@@ -50,7 +50,13 @@ To update an existing checkout, stop the server, run `git pull --ff-only`, and r
 
 ## Your own music
 
-Drop a local MP3, WAV or FLAC on the page. Drag across the full waveform, then refine the start and end in seconds. Preview the selection. The first selected instant is bar 1, beat 1. Leave the BPM field empty to estimate tempo, or supply the known BPM. A steady drum pulse helps. If the result has twice or half the expected tempo, enter the correct value and create another take.
+Drop a local MP3, WAV or FLAC on the page. **Choose a passage** opens automatically. To pick another section of a song you already imported, click **Select region**.
+
+1. Drag across the waveform in either direction, or type **Start** and **End**. For a 28-second solo, enter `2:01` and `2:29` (or `121` and `149`). Both formats accept fractions of a second.
+2. Drag either handle to refine that edge. With a handle focused, use the arrow keys for 0.1-second steps or Shift + arrow for whole seconds.
+3. Click **Preview** to check the passage, then **Create take** to transcribe just that section. To print the resulting tab, choose **Export → PDF tab**.
+
+The first selected instant is bar 1, beat 1. Leave the BPM field empty to estimate tempo, or supply the known BPM. A steady drum pulse helps. If the result has twice or half the expected tempo, enter the correct value and create another take.
 
 Use **E3** for a typical lead and **C4** to reduce interference from bass and low chords. Use **E2** to include the whole standard-tuned neck. Preferred fret is a suggestion for the fingering algorithm. Use **Empty tab** for manual transcription. Import accepts up to 15 minutes and 350 MiB per file. A take spans up to three minutes. For longer solos, select multiple passages.
 
