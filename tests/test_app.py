@@ -13,10 +13,34 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 import app
-from engine import SR, guide, pitch, positions, transcribe
+from engine import SR, combine_pitch, grid_delay, guide, hz, pitch, positions, transcribe
 
 
 class SignalTests(unittest.TestCase):
+    def test_grid_delay(self):
+        self.assertEqual(grid_delay(np.zeros(4*SR),120),0.)
+        for delay in (0, .045, .1):
+            audio=np.zeros(5*SR)
+            for t in np.arange(delay,4.95,.25):
+                i=round(t*SR)
+                audio[i:i+320]=np.hanning(320)*np.sin(np.arange(320)*.71)
+            self.assertAlmostEqual(grid_delay(audio,120),delay,delta=.006)
+
+    def test_neural_octave_evidence(self):
+        harmonic=np.full(150,76.)
+        neural=np.full(150,hz(64))
+        # A sustained correction is useful. An isolated subharmonic should
+        # neither flatten a string skip nor be presented as a confident note.
+        fixed,conflict=combine_pitch(harmonic,(neural,np.ones(150)),52)
+        np.testing.assert_allclose(fixed,64.)
+        self.assertTrue(conflict.all())
+        neural[:]=hz(76)
+        neural[68:80]=hz(64)
+        fixed,conflict=combine_pitch(harmonic,(neural,np.ones(150)),52)
+        np.testing.assert_allclose(fixed,76.)
+        self.assertTrue(conflict[72])
+        self.assertFalse(conflict[30])
+
     def test_silence(self):
         self.assertEqual(transcribe(np.zeros(SR), 120), [])
 
@@ -131,6 +155,21 @@ class WorkflowTests(unittest.TestCase):
         self.client.post(url,json=data).raise_for_status()
         self.assertEqual(self.client.post(url,json=dict(data,end=.281)).status_code,422)
 
+    def test_alignment_and_detector_controls(self):
+        url='/api/takes/demo/analyze'
+        data=dict(start=0,end=5,bpm=120,low=52,home=10,source='mix')
+        with patch.object(app.engine,'grid_delay',return_value=.049):
+            new=self.client.post(url,json=data).raise_for_status().json()
+            exact=self.client.post(url,json=dict(data,align=False)).raise_for_status().json()
+        self.assertEqual((new['start'],new['end'],new['alignment_ms']),(.049,5,49))
+        self.assertEqual(exact['start'],0)
+        self.assertEqual(new['detector'],'spectral')
+        self.assertTrue(all(0<=n['confidence']<=1 for n in new['notes']))
+        with patch.object(app,'PITCH_PYTHON',None):
+            response=self.client.post(url,json=dict(data,detector='hybrid'))
+        self.assertEqual(response.status_code,422)
+        self.assertIn('setup-stems',response.text)
+
     def test_import_formats(self):
         original=app.DATA/(self.client.get('/api/takes/demo').json()['asset']+'.wav')
         for fmt in ('mp3','wav','flac'):
@@ -155,8 +194,24 @@ for stem in ('guitar','no_guitar'):
 """)
         fake.chmod(0o755)
         data=dict(start=.226,end=5,low=52,bpm=132,home=10,source='guitar')
-        with patch.object(app,'DEMUCS',str(fake)):
+        with patch.object(app,'DEMUCS',str(fake)),patch.object(app,'PITCH_PYTHON',None):
             p=self.client.post('/api/takes/demo/analyze',json=data).raise_for_status().json()
+        url='/api/takes/'+p['id']
+        data.update(start=p['start'],align=False)
+        with patch.object(app,'PITCH_PYTHON','worker'),patch.object(app,'neural_frames') as worker:
+            worker.side_effect=app.HTTPException(422,'Simulated model failure')
+            fallback=self.client.post(url+'/analyze',json=data).raise_for_status().json()
+            self.assertTrue(fallback['fallback'])
+            self.assertEqual(fallback['detector'],'spectral')
+            self.assertEqual(self.client.post(url+'/analyze',json=dict(data,detector='hybrid')).status_code,422)
+            worker.side_effect=lambda x,low: ((np.full(len(x)//160+1,440.),np.zeros(len(x)//160+1)),'cpu')
+            new=self.client.post(url+'/analyze',json=data).raise_for_status().json()
+            self.assertEqual((new['detector'],new['device']),('hybrid','cpu'))
+            self.assertEqual(new['stem'],p['stem'])
+        body=dict(name='Guitar',version=0,notes=p['notes'])
+        html=self.client.post(url+'/render/html',json=body).raise_for_status().content
+        self.assertIn(b'id="guitarFile"',html)
+        self.assertNotIn(p['stem'].encode(),html)
         for track in ('guitar','backing'):
             r=self.client.get('/api/takes/'+p['id']+'/audio/'+track)
             self.assertTrue(r.content.startswith(b'RIFF'))

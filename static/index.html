@@ -92,6 +92,7 @@ body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display
     </div>
     <div class="line tools">
       <button id="edit" aria-pressed="false">Edit notes</button><button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button>
+      <button id="review" hidden title="Jump to the next uncertain note. Apply an edit to clear its marker."></button>
       <span id="help">Click any beat to jump there. Press Space to play or pause.</span>
     </div>
     <form id="editor" hidden>
@@ -110,7 +111,7 @@ body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display
   </div>
   <div id="notice" role="status"></div>
   <div id="score"></div>
-  <footer><strong>Reading the tab</strong> &nbsp; Each column is a sixteenth. Small dots mark sustain. &nbsp; h hammer-on · p pull-off · / slide · b bend · r release · tr trill · ~ vibrato
+  <footer><strong>Reading the tab</strong> &nbsp; Each column is a sixteenth. Small dots mark sustain. Amber underlines mark notes to check by ear. &nbsp; h hammer-on · p pull-off · / slide · b bend · r release · tr trill · ~ vibrato
   <p>Standard tuning, high e on top. Frets 0–21. A bend target above 21 indicates pitch only. Automatic takes estimate a single lead line. Check string choices and techniques by ear.</p></footer>
 </main>
 <dialog id="selection">
@@ -137,6 +138,11 @@ body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display
       <label>Preferred fret<input id="home" type="number" value="10" min="0" max="21" required></label>
       <label>Input<select id="source"><option value="mix">Original mix</option><option value="guitar">Demucs guitar</option><option value="blank">Empty tab</option></select></label>
     </div>
+    <div class="line detection">
+      <label>Pitch <select id="detector"><option value="auto">Auto</option><option value="spectral">Spectral</option><option value="hybrid">Hybrid · CREPE</option></select></label>
+      <label><input id="align" type="checkbox" checked> Align to attacks <span>(can trim less than a sixteenth from Start)</span></label>
+    </div>
+    <p id="pitchInfo"></p>
     <p id="stemInfo"></p>
     <div class="line"><span>Creates a new take. Your saved tab stays intact.</span><button class="accent" id="run">Create take</button></div>
     <p id="error" role="alert"></p>

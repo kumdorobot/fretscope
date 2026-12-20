@@ -4,7 +4,7 @@
 const $ = id => document.getElementById(id);
 const strings = ['e','B','G','D','A','E'], tuning = [64,59,55,50,45,40];
 const mix = new Audio(), preview = new Audio();
-let take, player=mix, guideURL, hasDemucs=false, editing=false, selection=-1;
+let take, player=mix, guideURL, hasDemucs=false, hasNeural=false, editing=false, selection=-1;
 let dirty=false, looping=false, guideDirty=true;
 let past=[], future=[], previousBar=-1, lastHit=-1, cursorTime=0;
 const seconds = () => take.end-take.start;
@@ -41,7 +41,7 @@ function mark(d){
 async function list(){
   const data=await api('/api/takes');
   $('takes').replaceChildren(...data.items.map(item=>new Option(item.name,item.id)));
-  hasDemucs=data.demucs;
+  hasDemucs=data.demucs;hasNeural=data.neural;
   if(take)$('takes').value=take.id;
 }
 async function openTake(p){
@@ -54,6 +54,7 @@ async function openTake(p){
   $('title').value=take.name;$('meta').textContent='4/4   ·   '+bars()+' bars   ·   '+(+take.bpm.toFixed(2))+' BPM   ·   E A D G B e';
   if(take.id!=='demo'&&take.notes.length&&take.source==='mix')$('meta').textContent+='   ·   Analyzed original mix';
   if(take.stem)$('meta').textContent+='   ·   Analyzed Demucs guitar';
+  $('meta').textContent+=analysisLabel();
   $('loop').textContent='Off';$('loop').setAttribute('aria-pressed','false');
   for(const id of ['lo','hi']){
     $(id).replaceChildren(...Array.from({length:bars()},(_,i)=>new Option(i+1,i+1)));
@@ -62,6 +63,7 @@ async function openTake(p){
   $('from').textContent=stamp(p.start);$('to').textContent=stamp(p.end);
   $('takes').value=p.id;
   mark(false);toggleEdit(false);drawScore();speed(+$('rate').value);seek(0);warn('');
+  if(take.fallback)warn('CREPE failed. Spectral detection was used instead. Select Hybrid to see the error.');
   if(take.refingered)warn('This older take has been adapted for 21 frets. Check high bends before saving. The saved take is unchanged.');
   if(!take.notes.length)warn('No notes yet. Select a region to analyze, or add notes in Edit mode.');
   window.scrollTo(0,0);
@@ -218,13 +220,29 @@ function chooseRegion(){
   $('songLength').textContent=clockTime(take.duration);
   $('bpm').value=take.notes.length?+take.bpm.toFixed(4):'';
   $('source').value=take.stem?'guitar':'mix';
+  $('align').checked=!take.alignment_ms;
+  $('detector').value='auto';
+  $('detector').options[2].disabled=!hasNeural;
+  if(take.low!=null)$('low').value=String(take.low);
+  if(take.home!=null)$('home').value=take.home;
   $('source').options[1].disabled=!hasDemucs&&!take.stem;
   // Only the untouched one-minute suggestion can move automatically.
   defaultEnd=take.start===0&&take.end===60&&!take.notes.length&&take.duration>60&&take.source!=='blank';
   $('source').onchange();
   $('selection').showModal();setRegion(take.start,take.end);
 }
+function detectorHint(){
+  const mode=$('source').value, detector=$('detector').value;
+  $('align').disabled=$('detector').disabled=mode==='blank';
+  const hybrid=detector==='hybrid'||(detector==='auto'&&hasNeural&&mode==='guitar');
+  $('pitchInfo').textContent=mode==='blank'?'':hybrid?
+    'Hybrid combines local CREPE and harmonic tracking. CUDA is used when available.':
+    hasNeural?'Spectral tracking on CPU. Auto uses CREPE for Demucs guitar.':
+    'Spectral tracking on CPU. To add CREPE, run bash setup-stems.sh once and restart.';
+}
+$('detector').onchange=detectorHint;
 $('source').onchange=()=>{
+  detectorHint();
   const mode=$('source').value;
   $('stemInfo').textContent=mode==='blank'?'Start with an empty tab for manual entry.':
     mode==='guitar'?'Demucs isolates guitar locally before detecting notes. The first run downloads the model. Preview plays the original mix.':
@@ -323,7 +341,9 @@ $('analysis').onsubmit=async e=>{
   const data={...passage};
   for(const id of ['bpm','low','home'])data[id]=+$(id).value;
   data.source=$('source').value;
-  const controls=['start','end','previewEnd','preview','run','close','source','bpm','low','home'];
+  data.align=$('align').checked;
+  data.detector=$('detector').value;
+  const controls=['start','end','previewEnd','preview','run','close','source','bpm','low','home','detector','align'];
   for(const id of controls)$(id).disabled=true;
   $('selection').oncancel=e=>e.preventDefault();
   $('error').textContent=data.source==='guitar'?'Separating guitar and analyzing…':'Building your take…';
@@ -334,7 +354,7 @@ $('analysis').onsubmit=async e=>{
   }catch(e){$('error').textContent=e.message;}
   finally{
     for(const id of controls)$(id).disabled=false;
-    $('selection').oncancel=null;
+    $('selection').oncancel=null;detectorHint();
   }
 };
 
@@ -343,6 +363,13 @@ $('analysis').onsubmit=async e=>{
 const X=31, W=29, H=17, Y=58, width=504;
 const text=(x,y,v,size=12,color='#456272',weight=600,anchor='middle')=>
   '<text x="'+x+'" y="'+y+'" text-anchor="'+anchor+'" fill="'+color+'" font-size="'+size+'" font-weight="'+weight+'">'+v+'</text>';
+// This section is shared with the standalone practice player.
+function analysisLabel(){
+  if(!take.detector||take.source==='blank')return '';
+  const mode=take.detector==='hybrid'?'CREPE + spectral ('+take.device+')':'Spectral';
+  return ' · '+mode+(take.alignment_ms?' · Start +'+take.alignment_ms+' ms':'');
+}
+const uncertain=n=>n.confidence!=null&&n.confidence<.65;
 function noteLabel(n){
   const f=n.f,target=f+n.amount;
   return {pick:String(f),bend:f+'b'+target,release:f+'b'+target+'r',vibrato:f+'~',
@@ -378,7 +405,9 @@ function barSVG(b,grid){
     const size=Math.min(15,available/(word.length*.61)),w=Math.min(available,word.length*size*.61+5);
     const center=x+Math.max(0,(w-26)/2);
     html+='<g id="note'+tick+'"><rect x="'+(center-w/2)+'" y="'+(y-8)+'" width="'+w+'" height="16" rx="3" fill="white"/>'+
-      text(center,y+size*.34,word,size,n.fx==='pick'?'#142d3e':'#007062',738)+'</g>';
+      text(center,y+size*.34,word,size,n.fx==='pick'?'#142d3e':'#007062',738);
+    if(uncertain(n))html+='<title>Check this note by ear</title><path d="M'+(center-7)+' '+(y+7)+'h14" stroke="#c97d00" stroke-width="2.5"/>';
+    html+='</g>';
   }
   return html+'<g id="line'+b+'" visibility="hidden" fill="#e43a23"><path d="M0 48V152" stroke="#e43a23" stroke-width="3" opacity=".83"/><path d="M-6 45H6L0 53Z M-6 158H6L0 150Z"/></g></svg>';
 }
@@ -386,6 +415,11 @@ let grid=[];
 function drawScore(){
   // Refresh the suggested scale on a new take or edit, never on every frame.
   neck.load(take);
+  if($('review')){
+    const count=take.notes.filter(uncertain).length;
+    $('review').hidden=count===0;
+    $('review').textContent='Review next · '+count;
+  }
   grid=Array(cells()).fill(null);
   for(const n of take.notes)grid.fill(n,n.t,n.t+n.d);
   let score='';
@@ -412,6 +446,11 @@ function drawScore(){
 
 // Edits operate on a single lead voice. Reject overlapping note starts, but
 // allow a new attack to shorten the tail of the preceding note.
+$('review').onclick=()=>{
+  const flagged=take.notes.filter(uncertain);
+  const next=flagged.find(n=>n.t>cursorTime/step()+.001)||flagged[0];
+  if(next)selectCell(next.t,next.s);
+};
 strings.forEach((s,i)=>$('string').add(new Option((i+1)+' · '+s,i)));
 function toggleEdit(on){
   editing=on;$('edit').setAttribute('aria-pressed',on);

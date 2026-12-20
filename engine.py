@@ -104,18 +104,48 @@ def positions(events, home=10):
     return result[::-1]
 
 
+def spectra(samples):
+    """Share centered 10 ms frames between beat alignment and note detection."""
+    window = np.hanning(1024).astype('f')
+    padded = np.pad(samples, (512, 512))
+    frames = np.lib.stride_tricks.sliding_window_view(padded, 1024)[::160]
+    last = np.zeros(800)
+    for pos in range(0, len(frames), 256):
+        spec = abs(np.fft.rfft(frames[pos:pos+256]*window, n=4096))
+        flux = np.diff(spec[:, :800], axis=0, prepend=last[None,:])
+        yield spec, np.maximum(flux, 0).sum(axis=1)
+        last = spec[-1,:800]
+
+
+def grid_delay(samples, bpm):
+    """Find the next sixteenth boundary from the mix, even for a stem take.
+
+    Wrap attack times around one sixteenth. If their weighted directions
+    cancel, there isn't a dependable pulse and the user's start wins.
+    Never include audio outside the selection or move a well-aligned cut.
+    """
+    step = 15 / bpm
+    if len(samples) < SR * max(2, 16*step):
+        return 0.
+    flux = np.concatenate([attacks for _, attacks in spectra(samples)])
+    if flux.sum() < 1e-5 or flux.max() > .15*flux.sum():
+        return 0.
+    angle = 2*np.pi*np.arange(len(flux)) / (100*step)
+    phase = np.average(np.exp(1j*angle), weights=flux)
+    shift = np.angle(phase)*step/(2*np.pi)
+    if abs(phase) < .12 or abs(shift) < min(.015, .15*step):
+        return 0.
+    return round(float(shift % step), 3)
+
+
 def track(samples, low):
     """Measure harmonic support every 10 ms, in chunks to bound memory use."""
     # Quarter-semitone spacing lets us see vibrato and moving pitches.
     grid = np.arange(low, 88.01, .25)
     freq = hz(grid)
-    window = np.hanning(1024).astype('f')
-    padded = np.pad(samples, (512, 512))
-    frames = np.lib.stride_tricks.sliding_window_view(padded, 1024)[::160]
     curves, strengths, attacks = [], [], []
-    last = np.zeros(800)
-    for pos in range(0, len(frames), 256):
-        spec = abs(np.fft.rfft(frames[pos:pos+256]*window, n=4096))
+    for spec, flux in spectra(samples):
+        attacks.extend(flux)
         # A large peak alone may be an overtone. Check multiples of each
         # candidate and suppress broad noise (snare hits, cymbals, etc.).
         clean = np.maximum(0, spec - .8*ndimage.uniform_filter1d(spec, 45, axis=1))
@@ -129,20 +159,42 @@ def track(samples, low):
         best = np.argmax(score, axis=1)
         curves.extend(grid[best])
         strengths.extend(score.max(axis=1))
-        flux = np.diff(spec[:, :800], axis=0, prepend=last[None,:])
-        attacks.extend(np.maximum(flux, 0).sum(axis=1))
-        last = spec[-1,:800]
     return np.array(curves), np.array(strengths), np.array(attacks)
 
 
-def transcribe(samples, bpm, low=52, home=10):
+def combine_pitch(curve, neural, low):
+    """Use neural periodicity and the local register to resolve overtones.
+
+    Never average two competing pitches. Preserve large, well-supported
+    string skips and fall back to harmonic tracking for unvoiced frames.
+    """
+    if neural is None:
+        return curve, np.zeros(len(curve), dtype=bool)
+    frequency, periodicity = neural
+    midi = 69 + 12*np.log2(np.maximum(frequency, 1)/440)
+    reliability = ndimage.median_filter(periodicity, 5)
+    valid = (reliability >= .25) & (midi >= low-.5) & (midi < 88.5)
+    # A roughly half-second neighbourhood votes on the likely octave.
+    register = ndimage.median_filter(np.where(valid, midi, curve), 51)
+    closer = abs(midi-register) + 3 < abs(curve-register)
+    agree = abs(curve-midi) <= .65
+    # A single octave dip amid fast picking can be a subharmonic. Require
+    # persistent disagreement before switching registers for a whole phrase.
+    lower = ndimage.uniform_filter1d((valid & (curve-midi>7)).astype(float), 61)
+    use = valid & (agree | (closer & (lower > .55)) | (curve > TOP_NOTE))
+    return np.where(use, np.clip(midi,low,88), curve), (valid & ~agree) | (reliability < .18)
+
+
+def transcribe(samples, bpm, low=52, home=10, neural=None):
     """Pick the most persistent pitch in each cell, then join sustained cells."""
-    curve, strength, attacks = track(samples, low)
+    spectral, strength, attacks = track(samples, low)
+    curve, conflict = combine_pitch(spectral, neural, low)
     step = 15/bpm
     count = max(1, int(np.ceil(len(samples)/SR/step - 1e-6)))
     silence = max(.002, .125*np.percentile(strength, 93))
     threshold = np.percentile(attacks, 90)
     events = []
+    support = {}
     for i in range(count):
         a, b = round(i*step*100), round((i+1)*step*100)
         region = slice(a+1, b)
@@ -151,6 +203,10 @@ def transcribe(samples, bpm, low=52, home=10):
             continue
         votes = np.bincount(np.rint(values).astype(int), weights=strength[region])
         midi = int(votes.argmax())
+        # This is a review hint, not a calibrated probability. Count nearby
+        # pitches as supporting evidence for vibrating or slightly flat notes.
+        stability = np.average(abs(values-midi)<.7, weights=strength[region])
+        support[i] = float(stability * (1-.45*conflict[region].mean()))
         prev = events[-1] if events else None
         connected = prev and prev['t']+prev['d'] == i
         attack = np.max(attacks[max(a-2, 0):a+3]) > threshold
@@ -179,13 +235,18 @@ def transcribe(samples, bpm, low=52, home=10):
     notes = positions(events, home)
     for j, n in enumerate(notes):
         a, b = round(n['t']*step*100), round((n['t']+n['d'])*step*100)
+        score = np.mean([support[i] for i in range(n['t'],n['t']+n['d'])])
+        if n['fx']=='bend' and n['f']==MAX_FRET:
+            score = min(score, .5)
+        n['confidence'] = round(float(score), 2)
         if n['fx']!='pick':
             continue
         if n['d']*step >= .32:
-            contour = curve[a:b]
-            # Count pitch oscillations in the normal vibrato range.
-            peaks = signal.find_peaks(contour, distance=8, prominence=.4)[0]
-            if len(peaks)>=2 and .35<=np.ptp(contour)<=1.75:
+            contour = ndimage.median_filter(curve[a+1:b-1], 3)
+            # Reject isolated pitch spikes and require repeated oscillation.
+            peaks = signal.find_peaks(contour, distance=8, prominence=.25)[0]
+            width = np.percentile(contour,95)-np.percentile(contour,5)
+            if len(peaks)>=2 and .28<=width<=1.75:
                 n['fx']='vibrato'
         if not j or n['fx']!='pick':
             continue
@@ -196,10 +257,15 @@ def transcribe(samples, bpm, low=52, home=10):
         if not change or max(attacks[max(0,a-2):a+3]) >= threshold*.83:
             continue
         ramp=curve[max(0,a-5):a+6]
-        moving=(np.diff(ramp)*np.sign(change) > 0).sum()
+        # Neural pitch has sub-cent jitter even on steady notes. Only count
+        # meaningful moves between the two endpoints, not every tiny wiggle.
+        delta=np.diff(ramp)*np.sign(change)
+        moving=((delta>.16) & (delta<1.6)).sum()
         if abs(change)>=2 and moving>=4:
             n['fx']='slide'
-        elif abs(change)<=4:
+        # Reserve legato labels for a weak attack inside a connected phrase.
+        # Rapid alternate picking otherwise gets labelled hammer/pull throughout.
+        elif abs(change)<=4 and max(attacks[max(0,a-2):a+3]) < threshold*.45:
             n['fx']='hammer' if change>0 else 'pull'
     return notes
 

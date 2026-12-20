@@ -58,22 +58,31 @@ Drop a local MP3, WAV or FLAC on the page. **Choose a passage** opens automatica
 2. Drag either handle to refine that edge. With a handle focused, use the arrow keys for 0.1-second steps or Shift + arrow for whole seconds.
 3. Click **Preview** to hear the passage or **Last 3 s** to check the ending for vocals. Both use the original recording. Choose **Input → Demucs guitar** for separation if installed, then **Create take** to transcribe the selection. To print the resulting tab, choose **Export → PDF tab**.
 
-The first selected instant is bar 1, beat 1. Leave the BPM field empty to estimate tempo, or supply the known BPM. A steady drum pulse helps. If the result has twice or half the expected tempo, enter the correct value and create another take.
+**Align to attacks** estimates sixteenth-note timing from the mix. If the pulse is clear it can move Start forward by less than one sixteenth. End stays fixed. The player shows the adjustment in milliseconds. Uncheck it for an exact cut. Leave a little space before the first note when using automatic timing. You still choose which beat starts bar 1.
+
+The adjusted start is bar 1, beat 1. Leave the BPM field empty to estimate tempo, or supply the known BPM. A steady drum pulse helps. If the result has twice or half the expected tempo, enter the correct value and create another take.
 
 Use **E3** for a typical lead and **C4** to reduce interference from bass and low chords. Use **E2** to include the whole standard-tuned neck. Preferred fret is a suggestion for the fingering algorithm. Use **Empty tab** for manual transcription. Import accepts up to 15 minutes and 350 MiB per file. A take spans up to three minutes. For longer solos, select multiple passages.
 
 The detector estimates a single lead note at a time over a fixed 4/4 sixteenth-note grid. It cannot reliably resolve chords, triplets, tempo changes, or overlapping voices. Bends, vibrato, slides and legato are suggestions. Sustain dots indicate where an attack continues. When a likely bend is split into two attacks, delete the target attack, extend the first note and set its bend amount. The location of a fretted note on a recording is inherently ambiguous.
 
-## Optional guitar separation
+## Local pitch detection and guitar separation
 
-The basic app works without a GPU. For isolated guitar and backing playback, stop the server and run
+The basic app works without a GPU. For Demucs and neural pitch detection, stop the server and run these commands. If you installed Demucs before CREPE was added, rerun setup once to upgrade the existing environment. You can reuse it for every song.
 
 ```bash
 bash setup-stems.sh
 bash start.sh --open
 ```
 
-This optional setup needs uv. It installs Demucs and a matching PyTorch/torchaudio pair in a separate .stems environment. Allow several GB for packages and model weights. The first separation downloads the six-source model. Choose **Select region → Demucs guitar → Create take**. Then choose Guitar stem or Backing track in the audio menu. Demucs may take minutes on CPU. The guitar stem may contain rhythm guitar, leakage or missing notes.
+This optional setup needs uv. It installs Demucs, [torchcrepe](https://github.com/maxrmorrison/torchcrepe) and a matching PyTorch/torchaudio pair in a separate .stems environment. Allow several GB for packages and model weights. The first separation downloads the six-source model. Choose **Select region → Demucs guitar → Create take**. Then choose Guitar stem or Backing track in the audio menu. Demucs may take minutes on CPU. The guitar stem may contain rhythm guitar, leakage or missing notes.
+
+Under **Select region**, set **Input** and **Pitch** independently.
+
+- **Auto** uses Hybrid on Demucs guitar when CREPE is installed. It uses Spectral for the original mix. If the neural worker fails, Auto shows a warning and returns a spectral take.
+- **Hybrid** combines CREPE and spectral pitch evidence. It uses local CUDA when available and otherwise runs on CPU. The take shows the actual pitch device. Explicit Hybrid reports model errors so you can diagnose setup problems.
+- **Spectral** runs the harmonic detector alone. Choose this for quick comparisons. Reanalyzing the same guitar take with unchanged limits reuses the stem.
+- Amber underlines mark unstable pitches, conflicting estimates or high bends worth checking. **Review next** jumps into the note editor. Apply to accept or correct a note and remove its marker. Undo restores it. These are listening aids, not calibrated probabilities.
 
 If you already installed Demucs in a WSL virtual environment, point the server at that executable instead of installing it again.
 
@@ -81,7 +90,7 @@ If you already installed Demucs in a WSL virtual environment, point the server a
 FRETSCOPE_DEMUCS="$HOME/path/to/venv/bin/demucs" bash start.sh --open
 ```
 
-Demucs chooses an available device by default. To check CUDA with the optional install, run
+For a custom Python environment containing torchcrepe, set `FRETSCOPE_PITCH_PYTHON` to its Python executable. Demucs chooses an available device by default. To check CUDA with the optional install, run
 
 ```bash
 .stems/bin/python -c "import torch; print(torch.cuda.is_available())"
@@ -94,7 +103,7 @@ If the GPU runs out of memory, start with `FRETSCOPE_DEVICE=cpu bash start.sh`. 
 - Local SQLite holds the project list, grid settings, waveform peaks and notes. Each imported song has a decoded stereo WAV. Analysis takes reuse it. Allow approximately 10 MiB per minute for the source WAV and additional space for stems.
 - Back up the entire **data** folder with the server stopped. To use another directory set FRETSCOPE_DATA before starting. The first launch seeds the example automatically. FretScope generates the demo audio locally from a C minor study. Keep exported practice pages private if they contain private recordings.
 - The server binds to localhost. Audio processing runs locally. Initial package and optional model downloads require internet access.
-- **Export → Practice HTML** creates a read-only player with the selected audio and synthesized guide embedded. It runs offline in a desktop browser, without WSL. A long selection can produce a large HTML file.
+- **Export → Practice HTML** creates a read-only player with the selected audio, synthesized guide and, for separated takes, the isolated guitar WAV embedded. The playback menu switches between them. It runs offline in a desktop browser, without WSL. A long selection can produce a large HTML file.
 - PDF is the print layout. MIDI includes tempo and pitch wheel movements. WAV is the synthesized guide. JSON records the editable note values and timing, without audio. MusicXML carries pitches, durations and string/fret numbers. In Guitar Pro 8 use [File → Import → MusicXML](https://www.guitar-pro.com/docs/gp8/import-export/import/import-musicxml-powertab-tabledit). Some articulations are text annotations and may be lost in import.
 
 ## Follow the code
@@ -105,7 +114,8 @@ If the GPU runs out of memory, start with `FRETSCOPE_DEVICE=cpu bash start.sh`. 
 | static/neck.js | Scale suggestion, fret positions, technique markers and pop-out view |
 | static/app.js | chooseRegion, drawScore, selectCell, prepare and frame |
 | app.py | import_song, analyze, update and render |
-| engine.py | guess_bpm, track, transcribe, positions, contour and guide |
+| engine.py | guess_bpm, grid_delay, track, combine_pitch, transcribe, positions, contour and guide |
+| neural_pitch.py | Optional PyTorch worker for frame pitch and periodicity |
 | portable.py | Self-contained practice page export |
 | scores.py | pdf, midi and musicxml |
 | demo/solo.json | A small readable example of each note field |

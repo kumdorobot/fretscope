@@ -14,6 +14,10 @@ if ! cmp -s requirements.txt .venv/installed.txt; then
   cp requirements.txt .venv/installed.txt
 fi
 if [[ -x .stems/bin/demucs ]]; then export FRETSCOPE_DEMUCS="${FRETSCOPE_DEMUCS:-$PWD/.stems/bin/demucs}"; fi
+# Detect the optional pitch worker without importing PyTorch on every start.
+if [[ -x .stems/bin/python ]] && .stems/bin/python -c 'import importlib.util, sys; sys.exit(importlib.util.find_spec("torchcrepe") is None)'; then
+  export FRETSCOPE_PITCH_PYTHON="${FRETSCOPE_PITCH_PYTHON:-$PWD/.stems/bin/python}"
+fi
 echo "FretScope is starting at http://127.0.0.1:8765"
 if [[ "${1:-}" == --open ]]; then
   # Open the Windows browser only when the demo and database are ready.

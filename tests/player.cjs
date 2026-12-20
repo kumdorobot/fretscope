@@ -36,7 +36,7 @@ class Audio{
 }
 let nodes={};
 for(const m of fs.readFileSync('static/index.html','utf8').matchAll(/id="([^"]+)"/g))nodes[m[1]]=new Element();
-nodes.rate.value='100';nodes.fret.max='21';nodes.source.options=[{},{}];
+nodes.rate.value='100';nodes.fret.max='21';nodes.source.options=[{},{}];nodes.detector.options=[{},{},{}];
 const ctx={
   Element,console,assert,Audio,Option:class{},URL,innerHeight:900,Blob,window:{addEventListener(){},scrollTo(){},scrollBy(){}},
   document:{getElementById:id=>nodes[id],querySelectorAll:()=>[],addEventListener(){}},
@@ -126,6 +126,7 @@ setImmediate(async()=>{
     };
     await $('analysis').onsubmit({preventDefault(){}});
     api=originalApi;
+    assert.equal(submitted.detector,'auto');assert.equal(submitted.align,true);
     assert.equal(submitted.start,121);assert.equal(submitted.end,149);
     assert.equal($('selection').open,false);
     console.log('Passed region, handle, keyboard, time entry, preview and submission tests.');
@@ -196,6 +197,16 @@ setImmediate(async()=>{
     $('fret').value='21';$('amount').value='2';$('fx').value='trill';pitchInfo();
     assert.match($('amount').error,/trill/);
     $('fx').value='bend';pitchInfo();assert.equal($('amount').error,'');
+    take.notes[1].confidence=.35;
+    drawScore();
+    assert.equal($('review').hidden,false);
+    assert.match($('score').svg,/Check this note by ear/);
+    seek(0);$('review').onclick();
+    assert.equal(selection,take.notes[1].t);
+    change(false);
+    assert.equal($('review').hidden,true);
+    $('undo').onclick();assert.equal($('review').hidden,false);
+    console.log('Passed confidence highlighting, review and undo.');
     console.log('Passed speed, cursor, loop, guide, edit, undo, redo and deletion tests.');
   })()`,ctx);
 });

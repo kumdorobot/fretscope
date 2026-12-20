@@ -14,7 +14,7 @@ def uri(wav):
     return 'data:audio/wav;base64,'+base64.b64encode(wav).decode('ascii')
 
 
-def player(info, source):
+def player(info, source, guitar=None):
     # Trim the source before embedding. The rest of the song never goes into
     # an exported file, even if the selected solo is in the middle of it.
     rate, raw=wavfile.read(source, mmap=True)
@@ -22,7 +22,13 @@ def player(info, source):
     buffer=io.BytesIO()
     wavfile.write(buffer,rate,clip)
     data={k:info[k] for k in ('name','notes','bpm','peaks','duration','start','end')}
+    # The isolated WAV already starts at the passage. Never include local
+    # paths, asset IDs, or the rest of the recording in an offline export.
+    data.update({k:info.get(k) for k in ('source','detector','device','alignment_ms','fallback')})
     data.update(id='portable',version=0,stem=None)
+    stem_audio=''
+    if guitar is not None:
+        stem_audio=f'<audio id="guitarFile" preload="metadata" src="{uri(guitar.read_bytes())}"></audio>'
     # Escape '<' so a title containing HTML can never end the data script.
     payload=json.dumps(data,separators=(',',':')).replace('<',r'\u003c')
     html=(STATIC/'index.html').read_text()
@@ -44,6 +50,7 @@ def player(info, source):
     html=re.sub(r'<dialog .*?</dialog>','',html,flags=re.S)
     html=html.replace('</body>',f'''<script id="takeData" type="application/json">{payload}</script>
 <audio id="mixFile" preload="auto" src="{uri(buffer.getvalue())}"></audio>
+{stem_audio}
 <audio id="guideFile" preload="auto" src="{uri(guide(info))}"></audio>
 <script>{neck}
 {runtime(js)}</script></body>''')
@@ -67,7 +74,7 @@ const task=async(label,fn)=>{try{await fn()}catch(e){$('notice').textContent=e.m
 """ + part('let cache=','function upload(') + part('const X=','// Edits operate') +
         part('function bounds()','async function prepare()') + """
 async function prepare(){
-  player=$('audio').value==='guide'?guideFile:mix;
+  player={mix,guide:guideFile,guitar:$('guitarFile')}[$('audio').value];
   await ready(player);speed(+$('rate').value);
   player.currentTime=cursorTime;
   player.onended=()=>{
@@ -78,10 +85,10 @@ async function prepare(){
 """ + part('async function play()', "  if($('selection').open&&!preview.paused)").replace("!$('selection').open&&","") + """
   requestAnimationFrame(frame);
 }
-$('audio').options.length=2;
+$('audio').options.length=$('guitarFile')?3:2;
 document.title=take.name+' • FretScope';
 $('title').value=take.name;
-$('meta').textContent='4/4 · '+bars()+' bars · '+take.bpm.toFixed(1)+' BPM · Standard tuning';
+$('meta').textContent='4/4 · '+bars()+' bars · '+take.bpm.toFixed(1)+' BPM · Standard tuning'+analysisLabel();
 for(const id of ['lo','hi']){
   $(id).replaceChildren(...Array.from({length:bars()},(_,i)=>new Option(i+1,i+1)));
 }
