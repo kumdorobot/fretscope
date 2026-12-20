@@ -50,6 +50,11 @@ class WorkflowTests(unittest.TestCase):
         app.DATA=cls.saved
         cls.folder.cleanup()
 
+    def test_favicon(self):
+        self.assertIn('href="/favicon.ico"',self.client.get('/').text)
+        icon=self.client.get('/favicon.ico').raise_for_status()
+        self.assertTrue(icon.content.startswith(b'\x00\x00\x01\x00'))
+
     def test_take_lifecycle(self):
         c=self.client
         self.assertEqual(c.get('/').status_code,200)
@@ -72,6 +77,9 @@ class WorkflowTests(unittest.TestCase):
         for fmt,head in [('pdf',b'%PDF'),('mid',b'MThd'),('wav',b'RIFF'),('musicxml',b'<?xml'),('json',b'{'),('html',b'<!doctype html>')]:
             raw=c.post(path+'/render/'+fmt,json=change).raise_for_status().content
             self.assertTrue(raw.startswith(head))
+            if fmt=='html':
+                self.assertIn(b'href="data:image/x-icon;base64,',raw)
+                self.assertNotIn(b'href="/favicon.ico"',raw)
             if fmt=='mid':
                 self.assertEqual(struct.unpack('>I',raw[18:22])[0],len(raw)-22)
             if fmt=='musicxml':

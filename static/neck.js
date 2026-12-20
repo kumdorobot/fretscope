@@ -192,6 +192,7 @@ const neck = (() => {
     }
     popup=win;
     win.document.title='FretScope • Live fretboard';
+    win.document.head.appendChild(get('favicon').cloneNode(true));
     win.document.head.appendChild(get('neckStyle').cloneNode(true));
     win.document.body.className='neckWindow';
     win.document.body.appendChild(panel);
