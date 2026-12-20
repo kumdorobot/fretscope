@@ -115,14 +115,20 @@ body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display
 <dialog id="selection">
   <form id="analysis">
     <div class="line"><h2>Choose a passage</h2><button type="button" id="close" aria-label="Close">✕</button></div>
-    <p>Drag across the waveform to select up to three minutes. Set the start on beat 1 for accurate bar lines.</p>
-    <canvas id="overview" aria-label="Full song selection"></canvas>
+    <p id="regionHelp">Drag across the song or move the Start and End handles. You can also type minutes and seconds (2:01.5) or seconds (121.5). Select up to three minutes, starting on beat 1 for accurate bar lines.</p>
+    <div class="regionTrack">
+      <canvas id="overview" aria-label="Full song selection"></canvas>
+      <div id="startHandle" class="handle" tabindex="0" role="slider" aria-label="Passage start" title="Arrow keys move 0.1 s. Hold Shift for 1 s.">Start</div>
+      <div id="endHandle" class="handle" tabindex="0" role="slider" aria-label="Passage end" title="Arrow keys move 0.1 s. Hold Shift for 1 s.">End</div>
+    </div>
+    <div class="songTimes"><span>0:00</span><span id="songLength"></span></div>
     <div class="line bounds">
-      <label>Start (s) <input id="start" type="number" min="0" step="any" required></label>
-      <label>End (s) <input id="end" type="number" min="0" step="any" required></label>
+      <label>Start <input id="start" type="text" aria-describedby="regionHelp regionHint" required></label>
+      <label>End <input id="end" type="text" aria-describedby="regionHelp regionHint" required></label>
       <button type="button" id="preview">▶ Preview</button>
       <span id="regionTime"></span>
     </div>
+    <p id="regionHint" role="status"></p>
     <div class="fields">
       <label>Tempo (BPM)<input id="bpm" type="number" min="40" max="240" placeholder="Auto" step="any"></label>
       <label>Lowest pitch<select id="low"><option value="40">E2 · full neck</option><option value="52" selected>E3 · lead</option><option value="60">C4 · high lead</option><option value="67">G4 · very high</option></select></label>
