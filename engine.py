@@ -9,6 +9,8 @@ from scipy import signal, ndimage
 from scipy.io import wavfile
 
 TUNING = (64, 59, 55, 50, 45, 40)  # MIDI pitches, high e down to low E
+MAX_FRET = 21
+TOP_NOTE = TUNING[0] + MAX_FRET
 SR = 16000  # enough for several harmonics, light enough for CPU analysis
 
 
@@ -45,6 +47,24 @@ def guess_bpm(samples):
     return round(float(tempos[score.argmax()]), 1)
 
 
+def fit_neck(n):
+    """Refinger older takes without rewriting the saved project on load."""
+    extra = n['amount'] if n['fx']=='trill' else 0
+    if n['f'] + extra <= MAX_FRET:
+        return n
+    # First try a higher string. A trill needs both frets on that string.
+    midi = pitch(n)
+    for s in range(n['s']-1, -1, -1):
+        f = midi-TUNING[s]
+        if 0 <= f <= MAX_FRET-extra:
+            return dict(n, s=s, f=f)
+    # An unreachable trill becomes a bend. For notes entirely above the
+    # last fret, show the pitch as a suggested bend from high e 21.
+    if midi <= TOP_NOTE:
+        return dict(n, s=0, f=midi-TUNING[0], fx='bend')
+    return dict(n, s=0, f=MAX_FRET, fx='bend', amount=midi-TOP_NOTE)
+
+
 def positions(events, home=10):
     """Dynamic programming keeps a locally easy note from causing a huge jump.
 
@@ -58,8 +78,8 @@ def positions(events, home=10):
     for ev in events:
         choices = []
         for string, base in enumerate(TUNING):
-            fret = ev['m'] - base
-            if not 0 <= fret <= 24:
+            fret = min(ev['m'], TOP_NOTE) - base
+            if not 0 <= fret <= MAX_FRET:
                 continue
             cost = .21*abs(fret-home) + .6*max(0, fret-19)
             if previous:
@@ -78,8 +98,9 @@ def positions(events, home=10):
     result = []
     for ev, row in zip(reversed(events), reversed(paths)):
         string, fret, _, idx = row[idx]
-        result.append(dict(t=ev['t'], d=ev['d'], s=string, f=fret,
-                           fx=ev['fx'], amount=ev['amount']))
+        # Keep the target pitch for bends, even above the physical neck.
+        result.append(fit_neck(dict(t=ev['t'], d=ev['d'], s=string, f=ev['m']-TUNING[string],
+                                    fx=ev['fx'], amount=ev['amount'])))
     return result[::-1]
 
 

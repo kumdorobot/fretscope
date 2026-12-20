@@ -99,7 +99,7 @@ body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display
         <b id="position"></b>
         <label>Beat slot <input id="slot" type="number" min="1" max="16" required title="Sixteenth-note position within this bar, from 1 to 16"></label>
         <label>String <select id="string"></select></label>
-        <label>Fret <input type="number" id="fret" min="0" max="24" required></label>
+        <label>Fret <input type="number" id="fret" min="0" max="21" required></label>
         <output id="pitch"></output>
         <label>16ths <input type="number" id="duration" min="1" max="64" required></label>
         <label>Technique <select id="fx"><option value="pick">Picked</option><option value="bend">Bend</option><option value="release">Bend &amp; release</option><option value="slide">Slide in</option><option value="hammer">Hammer-on</option><option value="pull">Pull-off</option><option value="trill">Trill</option><option value="vibrato">Vibrato</option></select></label>
@@ -111,7 +111,7 @@ body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display
   <div id="notice" role="status"></div>
   <div id="score"></div>
   <footer><strong>Reading the tab</strong> &nbsp; Each column is a sixteenth. Small dots mark sustain. &nbsp; h hammer-on · p pull-off · / slide · b bend · r release · tr trill · ~ vibrato
-  <p>Standard tuning, high e on top. Automatic takes estimate a single lead line. Check string choices and techniques by ear.</p></footer>
+  <p>Standard tuning, high e on top. Frets 0–21. A bend target above 21 indicates pitch only. Automatic takes estimate a single lead line. Check string choices and techniques by ear.</p></footer>
 </main>
 <dialog id="selection">
   <form id="analysis">
@@ -124,16 +124,17 @@ body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display
     </div>
     <div class="songTimes"><span>0:00</span><span id="songLength"></span></div>
     <div class="line bounds">
-      <label>Start <input id="start" type="text" aria-describedby="regionHelp regionHint" required></label>
-      <label>End <input id="end" type="text" aria-describedby="regionHelp regionHint" required></label>
+      <label>Start <input id="start" type="text" autocomplete="off" spellcheck="false" aria-describedby="regionHelp regionHint" required></label>
+      <label>End <input id="end" type="text" autocomplete="off" spellcheck="false" aria-describedby="regionHelp regionHint" required></label>
       <button type="button" id="preview">▶ Preview</button>
+      <button type="button" id="previewEnd">▶ Last 3 s</button>
       <span id="regionTime"></span>
     </div>
     <p id="regionHint" role="status"></p>
     <div class="fields">
       <label>Tempo (BPM)<input id="bpm" type="number" min="40" max="240" placeholder="Auto" step="any"></label>
       <label>Lowest pitch<select id="low"><option value="40">E2 · full neck</option><option value="52" selected>E3 · lead</option><option value="60">C4 · high lead</option><option value="67">G4 · very high</option></select></label>
-      <label>Preferred fret<input id="home" type="number" value="10" min="0" max="22" required></label>
+      <label>Preferred fret<input id="home" type="number" value="10" min="0" max="21" required></label>
       <label>Input<select id="source"><option value="mix">Original mix</option><option value="guitar">Demucs guitar</option><option value="blank">Empty tab</option></select></label>
     </div>
     <p id="stemInfo"></p>

@@ -38,9 +38,11 @@ The first launch installs dependencies inside .venv without modifying system Pyt
 
 ## Fretboard view
 
-Press **Fretboard** beside Follow to swap the waveform for a 24-fret neck. Press it again to hide the neck. Use **↗** to open a separate window, drag it to another display and press **Dock** to bring it back. If your browser blocks pop-ups the inline neck stays available. On a phone the neck scrolls horizontally to follow your hand.
+Press **Fretboard** beside Follow to swap the waveform for a 21-fret neck. Press it again to hide the neck. Use **↗** to open a separate window, drag it to another display and press **Dock** to bring it back. If your browser blocks pop-ups the inline neck stays available. On a phone the neck scrolls horizontally to follow your hand.
 
-- The top string is high e. Column 0 means an open string.
+- The top string is high e. Column 0 means an open string. Both the tab editor and the automatic fingering use frets 0–21.
+- Bends can target a pitch above fret 21. For example, `21b23` means bend fret 21 up a whole step. The finger stays at 21 and the readout shows the target pitch. A trill needs two reachable frets.
+- When opening an older take, FretScope moves notes above 21 to a higher string where possible and suggests a bend for pitches beyond the neck. Review those suggestions before saving. Opening a take leaves the saved version intact.
 - Mint dots mark the root. Coral marks the current finger position. A ring shows a bend target without suggesting a second picked note. Amber marks a pitch outside the selected scale.
 - Choose **Notes** or **Degrees** to see pitch names or scale degrees relative to the root. The live readout gives the pitch, string, fret and degree. The dots follow the written part, so they follow the same notes when you switch to backing playback.
 - **Auto** compares the pitches in the whole take with the twelve natural minor scales. Each also fits its relative major, so treat the result as a suggestion. Choose the root and scale manually to explore another interpretation. For the included demo, pick E♭ and Major for the relative major, or C and Harmonic minor to see B natural as the seventh. Returning to Auto restores the natural minor suggestion.
@@ -52,9 +54,9 @@ To update an existing checkout, stop the server, run `git pull --ff-only`, and r
 
 Drop a local MP3, WAV or FLAC on the page. **Choose a passage** opens automatically. To pick another section of a song you already imported, click **Select region**.
 
-1. Drag across the waveform in either direction, or type **Start** and **End**. For a 28-second solo, enter `2:01` and `2:29` (or `121` and `149`). Both formats accept fractions of a second.
+1. Drag across the waveform in either direction, or type **Start** and **End**. For a 28-second solo, enter `2:01` and `2:29` (or `121` and `149`). Both formats accept fractions of a second, such as `2:01.451`. On a fresh import, typing a Start past the default first minute moves the suggested End forward. An End you set yourself stays put.
 2. Drag either handle to refine that edge. With a handle focused, use the arrow keys for 0.1-second steps or Shift + arrow for whole seconds.
-3. Click **Preview** to check the passage, then **Create take** to transcribe just that section. To print the resulting tab, choose **Export → PDF tab**.
+3. Click **Preview** to hear the passage or **Last 3 s** to check the ending for vocals. Both use the original recording. Choose **Input → Demucs guitar** for separation if installed, then **Create take** to transcribe the selection. To print the resulting tab, choose **Export → PDF tab**.
 
 The first selected instant is bar 1, beat 1. Leave the BPM field empty to estimate tempo, or supply the known BPM. A steady drum pulse helps. If the result has twice or half the expected tempo, enter the correct value and create another take.
 

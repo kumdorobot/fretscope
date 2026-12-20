@@ -36,7 +36,7 @@ class Audio{
 }
 let nodes={};
 for(const m of fs.readFileSync('static/index.html','utf8').matchAll(/id="([^"]+)"/g))nodes[m[1]]=new Element();
-nodes.rate.value='100';nodes.source.options=[{},{}];
+nodes.rate.value='100';nodes.fret.max='21';nodes.source.options=[{},{}];
 const ctx={
   Element,console,assert,Audio,Option:class{},URL,innerHeight:900,Blob,window:{addEventListener(){},scrollTo(){},scrollBy(){}},
   document:{getElementById:id=>nodes[id],querySelectorAll:()=>[],addEventListener(){}},
@@ -54,6 +54,37 @@ setImmediate(async()=>{
     take.duration=300;
     $('region').onclick();
     const start=$('start'),end=$('end'),run=$('run');
+    const savedNotes=take.notes, savedEnd=take.end;
+    take.end=60;take.notes=[];
+    $('selection').close();$('region').onclick();
+    // A full import defaults to 0:00–1:00. Entering a later Start first
+    // should move only the suggested End, never a manually chosen one.
+    document.activeElement=start;
+    for(const partial of ['2','2:','2:0','2:01']){
+      start.value=partial;start.oninput();
+      assert.equal($('regionHint').textContent,'');
+    }
+    document.activeElement=null;start.onblur();
+    assert.equal(run.disabled,false);
+    assert.equal(end.value,'3:01.000');
+    end.value='2:29';end.oninput();
+    assert.equal(passage.start,121);assert.equal(passage.end,149);
+    await $('previewEnd').onclick();
+    assert.equal(preview.currentTime,146);
+    preview.currentTime=149;frame();assert(preview.paused);
+    start.value='2:01.451';start.oninput();
+    assert.equal(end.value,'2:29');
+    assert.equal(passage.start,121.451);
+    document.activeElement=start;
+    start.value='2:30';start.oninput();
+    document.activeElement=null;start.onblur();
+    assert.match($('regionHint').textContent,/End must be later/);
+    assert.equal(end.value,'2:29');
+    assert(run.disabled&&$('previewEnd').disabled);
+    start.value='2:1';start.oninput();
+    assert.equal(passage.start,121);
+    assert.equal(parseTime('00:02:29,595'),149.595);
+    take.end=savedEnd;take.notes=savedNotes;
     function draw(id,from,to){
       const el=$(id),event={button:0,pointerId:5,clientX:from};
       el.onpointerdown(event);
@@ -76,7 +107,7 @@ setImmediate(async()=>{
     assert.equal(end.value,'3:00.000');
     draw('startHandle',10,610);
     assert.equal(start.value,'2:59.750');
-    for(const bad of ['','0:60','1:2','foo','-2','301','190','179.9']){
+    for(const bad of ['','0:60','1:99','foo','-2','301','190','179.9']){
       start.value=bad;start.oninput();
       assert(run.disabled&&$('preview').disabled&&$('regionHint').textContent);
     }
@@ -100,6 +131,9 @@ setImmediate(async()=>{
     console.log('Passed region, handle, keyboard, time entry, preview and submission tests.');
     $('neckToggle').onclick();
     assert.equal($('neckPanel').hidden,false);
+    assert.match($('neckMap').svg,/open to fret 21/);
+    assert.match($('neckMap').svg,/>21</);
+    assert.doesNotMatch($('neckMap').svg,/>(22|23|24)</);
     assert.equal($('waveBox').hidden,true);
     assert.equal($('neckKey').options[0].textContent,'Auto · Cm');
     assert.match($('neckNow').textContent,/C5.*B 13/);
@@ -108,6 +142,9 @@ setImmediate(async()=>{
     seek(18.5*step());
     assert.match($('neckNow').textContent,/F5 → G5/);
     assert.equal(($('liveFret').svg.match(/circle/g)||[]).length,2);
+    neck.show({s:0,f:21,t:500,d:2,fx:'bend',amount:2},501);
+    assert.equal(($('liveFret').svg.match(/circle/g)||[]).length,1);
+    assert.match($('neckNow').textContent,/→ .*e 21/);
     seek((7*16+8.1)*step());
     assert.match($('neckNow').textContent,/B3.*Outside scale/);
     $('neckScale').value='harmonic';$('neckScale').onchange();
@@ -156,6 +193,9 @@ setImmediate(async()=>{
     selectCell(1,2);$('fret').value='8';change(false);
     assert.equal(take.notes[0].d,1);assert.equal(take.notes[1].f,8);
     selectCell(1,2);change(true);assert.equal(take.notes[1].t,2);
+    $('fret').value='21';$('amount').value='2';$('fx').value='trill';pitchInfo();
+    assert.match($('amount').error,/trill/);
+    $('fx').value='bend';pitchInfo();assert.equal($('amount').error,'');
     console.log('Passed speed, cursor, loop, guide, edit, undo, redo and deletion tests.');
   })()`,ctx);
 });

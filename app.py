@@ -37,7 +37,7 @@ class Note(BaseModel):
     t: int = Field(ge=0)
     d: int = Field(ge=1, le=64)
     s: int = Field(ge=0, le=5)
-    f: int = Field(ge=0, le=24)
+    f: int = Field(ge=0, le=engine.MAX_FRET)
     fx: Literal['pick','hammer','pull','slide','bend','release','vibrato','trill']
     amount: int = Field(ge=1, le=5, default=2)
 
@@ -53,7 +53,7 @@ class Analysis(BaseModel):
     end: float = Field(gt=0, le=LIMIT)
     bpm: float = Field(ge=0, le=240)
     low: int = Field(ge=40, le=76)
-    home: int = Field(ge=0, le=22)
+    home: int = Field(ge=0, le=engine.MAX_FRET)
     source: Literal['mix','guitar','blank'] = 'mix'
 
 
@@ -194,7 +194,12 @@ def upload(file: UploadFile):
 
 @app.get('/api/takes/{key}')
 def read_take(key: str):
-    return fetch(key)
+    info=fetch(key)
+    # Adapt old tabs in memory. Only an explicit Save can change the database.
+    fitted=[engine.fit_neck(n) for n in info['notes']]
+    if fitted!=info['notes']:
+        info.update(notes=fitted,refingered=True)
+    return info
 
 
 @app.get('/api/takes/{key}/audio/{track}')
@@ -271,6 +276,8 @@ def edited(key, body):
     cursor=0
     limit=math.ceil((info['end']-info['start'])*info['bpm']/15-1e-6)
     for n in body.notes:
+        if n.fx=='trill' and n.f+n.amount>engine.MAX_FRET:
+            raise HTTPException(422,'Both trill frets must be on the neck. Try a bend instead.')
         if n.t<cursor or n.t+n.d>limit:
             raise HTTPException(422,'Notes overlap or extend past this take.')
         cursor=n.t+n.d

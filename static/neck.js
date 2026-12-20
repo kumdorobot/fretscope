@@ -62,24 +62,25 @@ const neck = (() => {
     return letters[j]+(alter>0?'♯':'♭').repeat(Math.abs(alter));
   }
 
-  // Use even spacing so that a label at fret 24 remains legible on a laptop.
-  const x=f=>62+f*45, y=s=>35+s*26;
+  // Spread the 21 frets over the full neck, leaving column zero for open strings.
+  const lastFret=21, spacing=1080/lastFret;
+  const x=f=>84+(f-.5)*spacing, y=s=>35+s*26;
   const text=(cx,cy,word,size,color,bold=620)=>
     '<text text-anchor="middle" x="'+cx+'" y="'+cy+'" font-family="system-ui,sans-serif" font-size="'+size+'" fill="'+color+'" font-weight="'+bold+'">'+word+'</text>';
   function board(){
-    let svg='<svg viewBox="0 0 1168 184" role="img" aria-label="Guitar neck, open to fret 24, high e at top">';
+    let svg='<svg viewBox="0 0 1168 184" role="img" aria-label="Guitar neck, open to fret '+lastFret+', high e at top">';
     svg+='<rect x="84" y="22" width="1080" height="156" rx="5" fill="#172f40"/>';
-    for(let f=0;f<=24;f++){
-      const marked=[3,5,7,9,12,15,17,19,21,24].includes(f);
+    for(let f=0;f<=lastFret;f++){
+      const marked=[3,5,7,9,12,15,17,19,21].includes(f);
       svg+=text(x(f),15,f||'0',13,marked?'#b7ede2':'#91aab8',marked?750:500);
-      svg+='<path d="M'+(x(f)+22.5)+' 22v156" stroke="'+(f?'#4c6675':'#b8d0d6')+'" stroke-width="'+(f?1.1:3)+'"/>';
+      svg+='<path d="M'+(x(f)+spacing/2)+' 22v156" stroke="'+(f?'#4c6675':'#b8d0d6')+'" stroke-width="'+(f?1.1:3)+'"/>';
       if(marked)for(const cy of f%12?[100]:[74,126])
         svg+='<circle cx="'+x(f)+'" cy="'+cy+'" r="5" fill="#3a5665"/>';
     }
     for(let s=0;s<6;s++){
       svg+=text(15,y(s)+5,strings[s],15,'#dce8ef');
       svg+='<path d="M35 '+y(s)+'H1164" stroke="#738b9a" stroke-width="'+(.85+.22*s)+'"/>';
-      for(let f=0;f<=24;f++){
+      for(let f=0;f<=lastFret;f++){
         const item=palette[pc(openMidi[s]+f)];
         if(!item)continue;
         const tonic=item.degree==='1';
@@ -152,12 +153,12 @@ const neck = (() => {
     const pitchName=m=>name(m)+(Math.floor(m/12)-1);
     const currentName=bend?pitchName(midi(n))+' → '+pitchName(midi(n)+n.amount)+(n.fx==='release'?' ↘':''):pitchName(target);
     readout.textContent=currentName+'  ·  '+strings[n.s]+' '+f+'  ·  '+(note?note.degree:'Outside scale');
-    const color=note?'#ff835c':'#ffd06a', cy=y(n.s), cx=x(Math.min(24,f));
+    const color=note?'#ff835c':'#ffd06a', cy=y(n.s), cx=x(f);
     const baseItem=palette[pc(fretPitch)];
     const word=labels.value==='degree'&&baseItem?baseItem.degree:name(fretPitch);
     let svg='<circle cx="'+cx+'" cy="'+cy+'" r="13.4" fill="'+color+'" stroke="#fff5dd" stroke-width="1.7"/>';
     svg+=text(cx,cy+4.8,word,word.length>2?11:14,'#152535',800);
-    if(bend&&f+n.amount<=24){
+    if(bend&&f+n.amount<=lastFret){
       const goal=x(f+n.amount), mark=palette[pc(midi(n)+n.amount)]?'#ff835c':'#ffd06a';
       svg+='<path d="M'+(cx+15)+' '+cy+' H'+(goal-15)+'" stroke="'+mark+'" stroke-width="3" stroke-dasharray="4 3"/>';
       svg+='<circle cx="'+goal+'" cy="'+cy+'" r="12" fill="#102735" stroke="'+mark+'" stroke-width="'+(raised?3.8:2)+'"/>';

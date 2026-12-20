@@ -13,7 +13,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 import app
-from engine import SR, guide, pitch, transcribe
+from engine import SR, guide, pitch, positions, transcribe
 
 
 class SignalTests(unittest.TestCase):
@@ -28,6 +28,18 @@ class SignalTests(unittest.TestCase):
         for tick, expected in ((1,69),(5,71),(9,73)):
             found=next(n for n in notes if n['t']<=tick<n['t']+n['d'])
             self.assertEqual(pitch(found),expected)
+
+    def test_positions_on_21_frets(self):
+        events=[dict(m=m,t=m-40,d=1,fx='pick',amount=2) for m in range(40,89)]
+        notes=positions(events,home=21)
+        self.assertEqual(len(notes),len(events))
+        for event,n in zip(events,notes):
+            self.assertTrue(0<=n['f']<=21)
+            if event['m']>85:
+                self.assertEqual((n['s'],n['f'],n['fx']),(0,21,'bend'))
+                self.assertEqual(pitch(n)+n['amount'],event['m'])
+            else:
+                self.assertEqual(pitch(n),event['m'])
 
     def test_guide(self):
         demo=json.loads((app.ROOT/'demo/solo.json').read_text())
@@ -91,6 +103,26 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(c.put(path,json=bad).status_code,422)
         self.assertEqual(origin,c.get('/api/takes/demo').json())
         self.assertEqual(c.post(url,json=dict(data,end=.1)).status_code,422)
+
+    def test_legacy_frets_and_bend_targets(self):
+        info=app.fetch('demo')
+        del info['id'],info['version']
+        info['notes']=[dict(t=t,d=1,s=s,f=f,fx=fx,amount=2) for t,(s,f,fx) in
+                       enumerate([(1,23,'pick'),(0,23,'pick'),(1,20,'trill')])]
+        key=app.save_new(info)['id']
+        path='/api/takes/'+key
+        take=self.client.get(path).raise_for_status().json()
+        self.assertTrue(take['refingered'])
+        notes=take['notes']
+        self.assertEqual([(n['s'],n['f'],n['fx']) for n in notes],
+                         [(0,18,'pick'),(0,21,'bend'),(0,15,'trill')])
+        self.assertEqual(notes[1]['amount'],2)
+        self.assertEqual(app.fetch(key)['notes'],info['notes'])
+        data=dict(name='Short neck',notes=notes,version=0)
+        for invalid in (dict(notes[1],f=22),dict(notes[1],fx='trill')):
+            self.assertEqual(self.client.put(path,json=dict(data,notes=[invalid])).status_code,422)
+        self.client.put(path,json=data).raise_for_status()
+        self.assertEqual(app.fetch(key)['notes'],notes)
 
     def test_minimum_passage(self):
         # Subtracting these two floats gives slightly less than 0.25.

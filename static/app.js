@@ -52,6 +52,8 @@ async function openTake(p){
   for(const item of $('audio').options)
     item.disabled=['guitar','backing'].includes(item.value)&&!take.stem;
   $('title').value=take.name;$('meta').textContent='4/4   ·   '+bars()+' bars   ·   '+(+take.bpm.toFixed(2))+' BPM   ·   E A D G B e';
+  if(take.id!=='demo'&&take.notes.length&&take.source==='mix')$('meta').textContent+='   ·   Analyzed original mix';
+  if(take.stem)$('meta').textContent+='   ·   Analyzed Demucs guitar';
   $('loop').textContent='Off';$('loop').setAttribute('aria-pressed','false');
   for(const id of ['lo','hi']){
     $(id).replaceChildren(...Array.from({length:bars()},(_,i)=>new Option(i+1,i+1)));
@@ -60,6 +62,7 @@ async function openTake(p){
   $('from').textContent=stamp(p.start);$('to').textContent=stamp(p.end);
   $('takes').value=p.id;
   mark(false);toggleEdit(false);drawScore();speed(+$('rate').value);seek(0);warn('');
+  if(take.refingered)warn('This older take has been adapted for 21 frets. Check high bends before saving. The saved take is unchanged.');
   if(!take.notes.length)warn('No notes yet. Select a region to analyze, or add notes in Edit mode.');
   window.scrollTo(0,0);
 }
@@ -152,11 +155,11 @@ window.ondrop=e=>{
 };
 // Keep the last valid selection on the waveform while a time is half typed.
 // All times in this dialog are absolute positions in the original recording.
-let passage, drag=null;
+let passage, drag=null, defaultEnd=false;
 function parseTime(value){
-  const text=value.trim();
+  const text=value.trim().replace(',','.');
   if(/^(?:\d+\.?\d*|\.\d+)$/.test(text))return Number(text);
-  const clock=/^(\d+):([0-5]\d(?:\.\d+)?)$/.exec(text);
+  const clock=/^(?:0+:)?(\d+):([0-5]?\d(?:\.\d+)?)$/.exec(text);
   return clock ? Number(clock[1])*60+Number(clock[2]) : NaN;
 }
 function clockTime(t){
@@ -189,8 +192,11 @@ function setRegion(start,end,updateFields=true){
   else if(end>take.duration||start>take.duration)error='Times must be within the song ('+clockTime(take.duration)+').';
   else if(end<=start)error='End must be later than Start.';
   else if(end-start<.25-1e-9||end-start>180+1e-9)error='Select between 0.25 and 180 seconds.';
-  $('regionHint').textContent=error;
-  $('preview').disabled=$('run').disabled=Boolean(error);
+  // Avoid announcing a false error between keystrokes (e.g. "2:" or
+  // the first digit of End). Invalid times still block both actions.
+  const typing=document.activeElement===$('start')||document.activeElement===$('end');
+  $('regionHint').textContent=typing?'':error;
+  $('previewEnd').disabled=$('preview').disabled=$('run').disabled=Boolean(error);
   $('regionTime').hidden=Boolean(error);
   if(!error){
     passage={start,end};
@@ -201,26 +207,54 @@ function setRegion(start,end,updateFields=true){
   }
   showRegion();
 }
-function endPreview(){preview.pause();$('preview').textContent='▶ Preview';}
+let previewTail=false;
+function endPreview(){
+  preview.pause();
+  $('preview').textContent='▶ Preview';
+  $('previewEnd').textContent='▶ Last 3 s';
+}
 function chooseRegion(){
   stop();endPreview();preview.src=base()+'/audio/mix';preview.preload='metadata';
   $('songLength').textContent=clockTime(take.duration);
   $('bpm').value=take.notes.length?+take.bpm.toFixed(4):'';
   $('source').value=take.stem?'guitar':'mix';
   $('source').options[1].disabled=!hasDemucs&&!take.stem;
-  $('stemInfo').textContent=hasDemucs?'Demucs separates guitar and backing locally. First use downloads the model and may take several minutes.':'Mix analysis is ready. Run setup-stems.sh in WSL to enable guitar and backing separation.';
+  // Only the untouched one-minute suggestion can move automatically.
+  defaultEnd=take.start===0&&take.end===60&&!take.notes.length&&take.duration>60&&take.source!=='blank';
+  $('source').onchange();
   $('selection').showModal();setRegion(take.start,take.end);
 }
+$('source').onchange=()=>{
+  const mode=$('source').value;
+  $('stemInfo').textContent=mode==='blank'?'Start with an empty tab for manual entry.':
+    mode==='guitar'?'Demucs isolates guitar locally before detecting notes. The first run downloads the model. Preview plays the original mix.':
+    hasDemucs||take.stem?'The original mix includes vocals and other instruments. Choose Demucs guitar to isolate guitar before transcription.':
+    'The original mix includes vocals and other instruments. Run bash setup-stems.sh in WSL and restart to enable Demucs guitar.';
+};
 $('region').onclick=chooseRegion;
 $('close').onclick=()=>$('selection').close();
 $('selection').onclose=()=>{drag=null;endPreview();};
-$('start').oninput=$('end').oninput=()=>{
-  const start=parseTime($('start').value),end=parseTime($('end').value);
+function readTimes(){
+  const start=parseTime($('start').value);
+  let end=parseTime($('end').value);
+  // On a fresh import a solo may begin well after the initial 0:00–1:00
+  // window. Let the user type Start first, without overwriting a chosen End.
+  if(defaultEnd){
+    end=start>59.75&&start<=take.duration-.25 ? Math.min(take.duration,start+60) : 60;
+    $('end').value=clockTime(end);
+  }
   // The actual last sample may lie between two displayed milliseconds.
   const atEnd=Math.abs(end-Math.round(take.duration*1000)/1000)<1e-9;
   setRegion(start,atEnd?take.duration:end,false);
-};
+}
+$('start').oninput=readTimes;
+$('end').oninput=()=>{defaultEnd=false;readTimes();};
+for(const field of [$('start'),$('end')]){
+  field.onfocus=()=>field.select();
+  field.onblur=()=>{if($('run').disabled&&!$('close').disabled)readTimes();};
+}
 function moveEdge(edge,time){
+  defaultEnd=false;
   const [min,max]=limits(edge);
   const t=time<=min?min:time>=max?max:clamp(Math.round(time*1000)/1000,min,max);
   if(edge==='start')setRegion(t,passage.end);
@@ -241,6 +275,7 @@ function bindRegionDrag(el,edge){
     const {x,scale,anchor}=drag;
     const t=anchor+(e.clientX-x)*scale;
     if(edge)return moveEdge(edge,t);
+    defaultEnd=false;
     // Drawing a new range works in either direction, anywhere in the song.
     const first=clamp(Math.round(anchor*1000)/1000,0,take.duration);
     const last=clamp(Math.round(t*1000)/1000,first-180,first+180);
@@ -264,17 +299,23 @@ bindRegionDrag($('overview'));
 bindRegionDrag($('startHandle'),'start');
 bindRegionDrag($('endHandle'),'end');
 preview.onended=()=>{endPreview();showRegion();};
-$('preview').onclick=async()=>{
-  if(!preview.paused){endPreview();return;}
+$('preview').onclick=()=>previewRegion(false);
+$('previewEnd').onclick=()=>previewRegion(true);
+async function previewRegion(tail){
+  if(!preview.paused){
+    endPreview();
+    if(previewTail===tail)return;
+  }
   $('error').textContent='';
   try{
-    preview.currentTime=passage.start;
+    previewTail=tail;
+    preview.currentTime=tail?Math.max(passage.start,passage.end-3):passage.start;
     await preview.play();
-    if(!preview.paused)$('preview').textContent='Ⅱ Pause';
+    if(!preview.paused)$(tail?'previewEnd':'preview').textContent='Ⅱ Pause';
   }catch(e){
     if(e.name!=='AbortError')$('error').textContent=e.message;
   }
-};
+}
 $('analysis').onsubmit=async e=>{
   e.preventDefault();endPreview();
   if($('run').disabled||!askLeave())return;
@@ -282,7 +323,8 @@ $('analysis').onsubmit=async e=>{
   const data={...passage};
   for(const id of ['bpm','low','home'])data[id]=+$(id).value;
   data.source=$('source').value;
-  $('start').disabled=$('end').disabled=$('preview').disabled=$('run').disabled=$('close').disabled=true;
+  const controls=['start','end','previewEnd','preview','run','close','source','bpm','low','home'];
+  for(const id of controls)$(id).disabled=true;
   $('selection').oncancel=e=>e.preventDefault();
   $('error').textContent=data.source==='guitar'?'Separating guitar and analyzing…':'Building your take…';
   try{
@@ -291,7 +333,7 @@ $('analysis').onsubmit=async e=>{
     if(data.source==='blank')toggleEdit(true);
   }catch(e){$('error').textContent=e.message;}
   finally{
-    $('start').disabled=$('end').disabled=$('preview').disabled=$('run').disabled=$('close').disabled=false;
+    for(const id of controls)$(id).disabled=false;
     $('selection').oncancel=null;
   }
 };
@@ -384,8 +426,12 @@ function pitchInfo(){
   $('pitch').textContent=('C C♯ D E♭ E F F♯ G A♭ A B♭ B'.split(' ')[midi%12]||'')+(Math.floor(midi/12)-1);
   $('amountBox').hidden=!['trill','bend','release'].includes($('fx').value);
   $('amount').disabled=$('amountBox').hidden;
+  // A trill needs a second real fret. A bend only needs a target pitch.
+  $('amount').max=$('fx').value==='trill'?Math.min(5,+$('fret').max-Number($('fret').value)):5;
+  $('amount').setCustomValidity($('fx').value==='trill' && +$('amount').value>+$('amount').max?
+    'A trill needs two frets within 0–21. Choose a lower fret or a bend.':'');
 }
-$('string').onchange=$('fret').oninput=$('fx').onchange=pitchInfo;
+$('string').onchange=$('fret').oninput=$('fx').onchange=$('amount').oninput=pitchInfo;
 function selectCell(t,s){
   stop();toggleEdit(true);selection=t;
   const hit=take.notes.find(n=>n.t===t);
