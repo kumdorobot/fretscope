@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FretScope • Lead guitar</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/neck.js"></script>
+<script defer src="/app.js"></script>
+<style id="neckStyle">
+/* Shared by the sticky player and its separate fretboard window. */
+.neckSwitch{display:inline-flex}
+.neckSwitch button:first-child{border-radius:7px 0 0 7px}
+.neckSwitch button:last-child{border-radius:0 7px 7px 0;border-left:0}
+#neckPanel{color:#e7f7fb;background:#102735;padding:8px 0 10px;border-top:1px solid #375260}
+#neckPanel[hidden],#neckPanel [hidden]{display:none}
+.neckTools,.neckFoot,#scaleNotes{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+#neckPanel select,#neckPanel button{font:600 12px/1.4 system-ui;color:#eaf4f8;background:#1d3c4b;padding:5px 7px;border:1px solid #466675;border-radius:6px;cursor:pointer}
+#neckNow{margin-left:auto;font:650 14px/1.4 system-ui;color:#ffddc9;font-variant-numeric:tabular-nums}
+#scaleNotes{gap:3px}
+#scaleNotes b{font-size:13px;color:#c6dce3;min-width:25px;text-align:center;padding:2px 3px;border-radius:5px}
+#scaleNotes b:first-child{color:#86ecd2}
+#scaleNotes b.current{background:#ff835c;color:#152835}
+#neckScroll{overflow-x:auto;scrollbar-width:thin;scrollbar-color:#597689 #102735}
+#neckMap{min-width:760px}
+#neckMap svg{width:100%;display:block}
+.neckFoot{gap:14px;color:#bdd0d8;font:12px/1.4 system-ui}
+.neckFoot span:not(:last-child)::before{display:inline-block;content:"";height:8px;width:8px;border-radius:50%;margin-right:5px}
+.rootKey::before{background:#80efd0}.hitKey::before{background:#ff835c}.outKey::before{background:#ffd06a}
+#neckAdvice{margin-left:auto;color:#b2cbd4}
+body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display:grid;align-content:center;font:15px/1.4 system-ui}
+.neckWindow #neckPanel{padding:18px;border:0}
+.neckWindow #neckNow{font-size:clamp(15px,1.6vw,28px)}
+.neckWindow #scaleNotes b{font-size:clamp(13px,1.3vw,24px)}
+.neckWindow .neckFoot{font-size:clamp(12px,1.2vw,19px)}
+@media(max-width:920px){#neckNow{font-size:12px}#neckAdvice{display:none}.neckFoot{gap:10px;font-size:11px}#scaleNotes b{font-size:12px;min-width:17px}}
+@media(max-height:550px){.dock:has(#neckPanel:not([hidden])){position:relative}}
+</style>
+</head>
+<body>
+<header><div class="wrap top">
+  <div class="brand"><svg width="38" height="32" viewBox="0 0 38 32" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="3"><path d="M3 12v8m6-14v20m6-23v26m6-19v12m6-16v20m6-13v6"/></svg> FretScope</div>
+  <select id="takes" aria-label="Saved takes"></select>
+  <button id="upload">＋ Import audio</button><input id="file" type="file" accept=".mp3,.wav,.flac" hidden>
+  <button id="region">Select region</button>
+  <button id="save" class="accent">Save</button>
+  <select id="export" aria-label="Export format"><option value="">Export</option><option value="html">Practice HTML</option><option value="pdf">PDF tab</option><option value="mid">MIDI</option><option value="musicxml">MusicXML</option><option value="wav">WAV guide</option><option value="json">JSON notes</option></select>
+</div></header>
+<main class="wrap">
+  <div class="title"><input id="title" maxlength="120" aria-label="Take name"><span id="saved"></span><span id="meta"></span></div>
+  <div id="waveBox">
+    <canvas id="wave" aria-label="Audio waveform. Click to seek."></canvas>
+    <div class="ruler"><span id="from"></span><span id="hint">Click to seek · Drop MP3, WAV or FLAC to import</span><span id="to"></span></div>
+  </div>
+  <div class="dock" id="dock">
+    <div class="line">
+      <button id="play" class="accent">▶ Play</button><button id="restart" title="Restart take or loop">↺</button>
+      <output id="clock">0:00.00</output>
+      <select id="audio" aria-label="Playback source"><option value="mix">Original mix</option><option value="guide">Tab guide</option><option value="guitar">Guitar stem</option><option value="backing">Backing track</option></select>
+      <div class="loop">Loop <select id="lo" aria-label="First loop bar"></select> – <select id="hi" aria-label="Last loop bar"></select><button id="loop" aria-pressed="false">Off</button></div>
+      <label><input type="checkbox" id="follow" checked> Follow</label>
+      <div class="neckSwitch">
+        <button id="neckToggle" aria-pressed="false" aria-controls="neckPanel">Fretboard</button>
+        <button id="neckPop" title="Open fretboard in a separate window" aria-label="Pop out fretboard">↗</button>
+      </div>
+      <span id="location"></span>
+    </div>
+    <div class="line speed">
+      <label for="rate">Speed</label><output id="percent">100%</output>
+      <button id="minus" aria-label="Slower by five percent">−</button>
+      <input type="range" id="rate" min="25" max="150" value="100" step="1">
+      <button id="plus" aria-label="Faster by five percent">+</button>
+      <span id="tempo">132 BPM</span>
+      <div id="presets"><button data-rate="50">50%</button><button data-rate="65">65%</button><button data-rate="75">75%</button><button data-rate="85">85%</button><button data-rate="100">100%</button></div>
+    </div>
+    <div id="neckSlot">
+      <section id="neckPanel" hidden aria-label="Scale and current fret">
+        <div class="neckTools">
+          <select id="neckKey" aria-label="Root note or automatic key" title="Choose a root or let FretScope suggest a scale"></select>
+          <select id="neckScale" aria-label="Scale type"></select>
+          <select id="neckLabels" aria-label="Fretboard labels">
+            <option value="name">Notes</option><option value="degree">Degrees</option>
+          </select>
+          <div id="scaleNotes" aria-label="Notes in the scale"></div>
+          <output id="neckNow" aria-live="off"></output>
+          <button id="neckReturn" hidden>Dock</button>
+        </div>
+        <div id="neckScroll"><div id="neckMap"></div></div>
+        <div class="neckFoot"><span class="rootKey">Root</span><span class="hitKey">Playing</span><span class="outKey">Outside scale</span><span id="neckAdvice"></span></div>
+      </section>
+    </div>
+    <div class="line tools">
+      <button id="edit" aria-pressed="false">Edit notes</button><button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button>
+      <span id="help">Click any beat to jump there. Press Space to play or pause.</span>
+    </div>
+    <form id="editor" hidden>
+      <div class="line">
+        <b id="position"></b>
+        <label>Beat slot <input id="slot" type="number" min="1" max="16" required title="Sixteenth-note position within this bar, from 1 to 16"></label>
+        <label>String <select id="string"></select></label>
+        <label>Fret <input type="number" id="fret" min="0" max="24" required></label>
+        <output id="pitch"></output>
+        <label>16ths <input type="number" id="duration" min="1" max="64" required></label>
+        <label>Technique <select id="fx"><option value="pick">Picked</option><option value="bend">Bend</option><option value="release">Bend &amp; release</option><option value="slide">Slide in</option><option value="hammer">Hammer-on</option><option value="pull">Pull-off</option><option value="trill">Trill</option><option value="vibrato">Vibrato</option></select></label>
+        <label id="amountBox">Semitones <input type="number" id="amount" min="1" max="5" value="2" required></label>
+        <button type="button" id="listen">Hear fret</button><button id="apply" class="accent">Apply</button><button type="button" id="remove">Delete</button>
+      </div>
+    </form>
+  </div>
+  <div id="notice" role="status"></div>
+  <div id="score"></div>
+  <footer><strong>Reading the tab</strong> &nbsp; Each column is a sixteenth. Small dots mark sustain. &nbsp; h hammer-on · p pull-off · / slide · b bend · r release · tr trill · ~ vibrato
+  <p>Standard tuning, high e on top. Automatic takes estimate a single lead line. Check string choices and techniques by ear.</p></footer>
+</main>
+<dialog id="selection">
+  <form id="analysis">
+    <div class="line"><h2>Choose a passage</h2><button type="button" id="close" aria-label="Close">✕</button></div>
+    <p>Drag across the waveform to select up to three minutes. Set the start on beat 1 for accurate bar lines.</p>
+    <canvas id="overview" aria-label="Full song selection"></canvas>
+    <div class="line bounds">
+      <label>Start (s) <input id="start" type="number" min="0" step="any" required></label>
+      <label>End (s) <input id="end" type="number" min="0" step="any" required></label>
+      <button type="button" id="preview">▶ Preview</button>
+      <span id="regionTime"></span>
+    </div>
+    <div class="fields">
+      <label>Tempo (BPM)<input id="bpm" type="number" min="40" max="240" placeholder="Auto" step="any"></label>
+      <label>Lowest pitch<select id="low"><option value="40">E2 · full neck</option><option value="52" selected>E3 · lead</option><option value="60">C4 · high lead</option><option value="67">G4 · very high</option></select></label>
+      <label>Preferred fret<input id="home" type="number" value="10" min="0" max="22" required></label>
+      <label>Input<select id="source"><option value="mix">Original mix</option><option value="guitar">Demucs guitar</option><option value="blank">Empty tab</option></select></label>
+    </div>
+    <p id="stemInfo"></p>
+    <div class="line"><span>Creates a new take. Your saved tab stays intact.</span><button class="accent" id="run">Create take</button></div>
+    <p id="error" role="alert"></p>
+  </form>
+</dialog>
+<div id="drop" hidden>Drop an audio file to start a new project</div>
+<div id="busy" hidden role="status"></div>
+</body></html>

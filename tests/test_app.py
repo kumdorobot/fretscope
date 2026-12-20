@@ -1,0 +1,115 @@
+"""Run with python -m unittest discover -s tests. No network or real user DB."""
+import io
+import json
+import struct
+import subprocess
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from xml.etree import ElementTree as ET
+from unittest.mock import patch
+import numpy as np
+from fastapi.testclient import TestClient
+
+import app
+from engine import SR, guide, pitch, transcribe
+
+
+class SignalTests(unittest.TestCase):
+    def test_silence(self):
+        self.assertEqual(transcribe(np.zeros(SR), 120), [])
+
+    def test_frets_match_known_fundamentals(self):
+        # Use tones absent from the demo so this also tests a new melody.
+        t = np.arange(SR//2)/SR
+        melody=np.concatenate([np.sin(2*np.pi*f*t) for f in (440,493.88,554.37)])
+        notes=transcribe(melody,120,52)
+        for tick, expected in ((1,69),(5,71),(9,73)):
+            found=next(n for n in notes if n['t']<=tick<n['t']+n['d'])
+            self.assertEqual(pitch(found),expected)
+
+    def test_guide(self):
+        demo=json.loads((app.ROOT/'demo/solo.json').read_text())
+        with wave.open(io.BytesIO(guide(demo))) as wav:
+            self.assertAlmostEqual(wav.getnframes()/wav.getframerate(),demo['end']-demo['start'],4)
+
+
+class WorkflowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder=tempfile.TemporaryDirectory()
+        cls.saved=app.DATA
+        app.DATA=Path(cls.folder.name)
+        cls.client=TestClient(app.app,base_url='http://127.0.0.1',
+                              headers={'X-FretScope':'1'}).__enter__()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.client.__exit__(None,None,None)
+        app.DATA=cls.saved
+        cls.folder.cleanup()
+
+    def test_take_lifecycle(self):
+        c=self.client
+        self.assertEqual(c.get('/').status_code,200)
+        origin=c.get('/api/takes/demo').json()
+        self.assertEqual(c.get('/api/takes/demo/audio/mix',headers={'Range':'bytes=50-149'}).status_code,206)
+        url='/api/takes/demo/analyze'
+        data=dict(start=0,end=16,low=52,bpm=0,home=10,source='mix')
+        new=c.post(url,json=data).raise_for_status().json()
+        self.assertAlmostEqual(new['bpm'],120,delta=1)
+        self.assertEqual([pitch(n) for n in new['notes'][:8]],[72,74,75,77,79,77,75,74])
+        self.assertTrue(any(n['fx']=='bend' or n['fx']=='release' for n in new['notes']))
+        self.assertNotEqual(new['id'],'demo')
+        path='/api/takes/'+new['id']
+        change=dict(name='Edited',notes=new['notes'],version=0)
+        change['notes'][0]['f']=7
+        r=c.put(path,json=change).raise_for_status()
+        self.assertEqual(c.get(path).json()['notes'][0]['f'],7)
+        self.assertEqual(c.put(path,json=change).status_code,409)
+        change['version']=r.json()['version']
+        for fmt,head in [('pdf',b'%PDF'),('mid',b'MThd'),('wav',b'RIFF'),('musicxml',b'<?xml'),('json',b'{'),('html',b'<!doctype html>')]:
+            raw=c.post(path+'/render/'+fmt,json=change).raise_for_status().content
+            self.assertTrue(raw.startswith(head))
+            if fmt=='mid':
+                self.assertEqual(struct.unpack('>I',raw[18:22])[0],len(raw)-22)
+            if fmt=='musicxml':
+                score=ET.fromstring(raw)
+                self.assertEqual(score.findtext('.//fret'),'7')
+                for bar in score.findall('.//measure'):
+                    self.assertEqual(sum(int(el.text) for el in bar.findall('note/duration')),16)
+        bad=dict(change,notes=[change['notes'][0]]*2)
+        self.assertEqual(c.put(path,json=bad).status_code,422)
+        self.assertEqual(origin,c.get('/api/takes/demo').json())
+        self.assertEqual(c.post(url,json=dict(data,end=.1)).status_code,422)
+
+    def test_import_formats(self):
+        original=app.DATA/(self.client.get('/api/takes/demo').json()['asset']+'.wav')
+        for fmt in ('mp3','wav','flac'):
+            dst=app.DATA/('new.'+fmt)
+            subprocess.run(['ffmpeg','-v','error','-i',str(original),'-t','2',str(dst)],check=True)
+            result=self.client.post('/api/upload',files={'file':(dst.name,dst.read_bytes())})
+            data=result.raise_for_status().json()
+            self.assertAlmostEqual(data['duration'],2,delta=.05)
+            self.assertTrue(max(data['peaks'])>0)
+        self.assertEqual(self.client.post('/api/upload',files={'file':('test.txt',b'bad')}).status_code,422)
+
+    def test_stem_routing_with_mock_separator(self):
+        # This verifies stem file naming and API routing without buying a GPU
+        # or downloading any weights. It is not an inference quality test.
+        fake=app.DATA/'mock-demucs'
+        fake.write_text("""#!/usr/bin/env python3
+import sys,shutil,pathlib
+out=pathlib.Path(sys.argv[sys.argv.index('-o')+1])/'htdemucs_6s'/'region'
+out.mkdir(parents=True)
+for stem in ('guitar','no_guitar'):
+    shutil.copyfile(sys.argv[-1],out/(stem+'.wav'))
+""")
+        fake.chmod(0o755)
+        data=dict(start=.226,end=5,low=52,bpm=132,home=10,source='guitar')
+        with patch.object(app,'DEMUCS',str(fake)):
+            p=self.client.post('/api/takes/demo/analyze',json=data).raise_for_status().json()
+        for track in ('guitar','backing'):
+            r=self.client.get('/api/takes/'+p['id']+'/audio/'+track)
+            self.assertTrue(r.content.startswith(b'RIFF'))

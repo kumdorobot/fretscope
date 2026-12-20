@@ -1,0 +1,511 @@
+'use strict';
+// TIME MODEL: UI time is relative to the selected passage. The full mix has
+// an offset into the song. The guide and Demucs files already start at zero.
+const $ = id => document.getElementById(id);
+const strings = ['e','B','G','D','A','E'], tuning = [64,59,55,50,45,40];
+const mix = new Audio(), preview = new Audio();
+let take, player=mix, guideURL, hasDemucs=false, editing=false, selection=-1;
+let dirty=false, looping=false, dragStart=null, guideDirty=true;
+let past=[], future=[], previousBar=-1, lastHit=-1, cursorTime=0;
+const seconds = () => take.end-take.start;
+const step = () => 15/take.bpm;
+const cells = () => Math.ceil(seconds()/step()-1e-6);
+const bars = () => Math.ceil(cells()/16);
+const offset = () => player===mix ? take.start : 0;
+const base = () => '/api/takes/'+take.id;
+const clamp = (v,lo,hi) => Math.max(lo,Math.min(hi,v));
+const stamp = t => Math.floor((t+.005)/60)+':'+((Math.round(t*100)%6000)/100).toFixed(2).padStart(5,'0');
+const changed = () => ({name:$('title').value.trim()||'Untitled',notes:take.notes,version:take.version});
+const body = data => ({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+const warn = text => $('notice').textContent=text;
+const askLeave = () => !dirty || confirm('Discard unsaved edits to this take?');
+async function api(path,options={},binary=false){
+  const response=await fetch(path,{...options,headers:{'X-FretScope':'1',...options.headers}});
+  if(!response.ok){
+    let msg=await response.text();
+    try {const detail=JSON.parse(msg).detail;msg=typeof detail==='string'?detail:detail[0].msg;} catch {}
+    throw Error(msg||'Request failed');
+  }
+  return binary ? response.blob() : response.json();
+}
+async function task(text,fn){
+  warn('');$('busy').hidden=false;$('busy').textContent=text;
+  try {await fn();} catch(e){warn(e.message);$('notice').scrollIntoView({block:'center'});}
+  finally {$('busy').hidden=true;}
+}
+function mark(d){
+  dirty=d;$('saved').textContent=d?'Unsaved changes':'Saved locally';
+  $('save').disabled=!d;
+  $('undo').disabled=!past.length;$('redo').disabled=!future.length;
+}
+async function list(){
+  const data=await api('/api/takes');
+  $('takes').replaceChildren(...data.items.map(item=>new Option(item.name,item.id)));
+  hasDemucs=data.demucs;
+  if(take)$('takes').value=take.id;
+}
+async function openTake(p){
+  stop();take=p;past=[];future=[];editing=false;selection=-1;looping=false;
+  $('audio').value='mix';player=mix;mix.src=base()+'/audio/mix';mix.preload='auto';
+  if(guideURL)URL.revokeObjectURL(guideURL);
+  guideURL=null;guideDirty=true;
+  for(const item of $('audio').options)
+    item.disabled=['guitar','backing'].includes(item.value)&&!take.stem;
+  $('title').value=take.name;$('meta').textContent='4/4   ·   '+bars()+' bars   ·   '+(+take.bpm.toFixed(2))+' BPM   ·   E A D G B e';
+  $('loop').textContent='Off';$('loop').setAttribute('aria-pressed','false');
+  for(const id of ['lo','hi']){
+    $(id).replaceChildren(...Array.from({length:bars()},(_,i)=>new Option(i+1,i+1)));
+  }
+  $('hi').value=String(Math.min(2,bars()));
+  $('from').textContent=stamp(p.start);$('to').textContent=stamp(p.end);
+  $('takes').value=p.id;
+  mark(false);toggleEdit(false);drawScore();speed(+$('rate').value);seek(0);warn('');
+  if(!take.notes.length)warn('No notes yet. Select a region to analyze, or add notes in Edit mode.');
+  window.scrollTo(0,0);
+}
+$('takes').onchange=()=>{
+  const key=$('takes').value;
+  if(!askLeave()){$('takes').value=take.id;return;}
+  task('Opening take…',async()=>openTake(await api('/api/takes/'+key)));
+};
+$('title').oninput=()=>mark(true);
+$('save').onclick=()=>task('Saving…',async()=>{
+  const changes=changed();
+  const data=await api(base(),{...body(changes),method:'PUT'});
+  take.version=data.version;take.name=changes.name;$('title').value=take.name;
+  mark(false);await list();
+});
+window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue='';}};
+$('export').onchange=()=>{
+  const fmt=$('export').value;$('export').value='';
+  if(!fmt)return;
+  task('Preparing download…',async()=>{
+    const file=await api(base()+'/render/'+fmt,body(changed()),true);
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(file);
+    link.download=changed().name.replace(/[^a-z0-9_-]+/gi,'-')+'.'+fmt;
+    link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  });
+};
+
+// Waveform rendering uses the peak envelope, never a full song in JavaScript.
+// Cache one peak per screen column. Only recalculate on resize or take change.
+let cache=new Map();
+function waveform(id,start,end,pos){
+  const c=$(id), w=c.clientWidth, h=c.clientHeight;
+  if(!w||!h)return;
+  const ratio=window.devicePixelRatio||1;
+  if(c.width!==Math.round(w*ratio)||c.height!==Math.round(h*ratio)){
+    c.width=Math.round(w*ratio);c.height=Math.round(h*ratio);
+  }
+  const ctx=c.getContext('2d');ctx.setTransform(ratio,0,0,ratio,0,0);
+  ctx.clearRect(0,0,w,h);
+  const whole=id==='overview', left=whole?0:take.start, total=whole?take.duration:seconds();
+  const x=t=>w*(t-left)/total;
+  const key=take.id+'-'+w+'-'+id;
+  let amps=cache.get(key);
+  if(!amps){
+    const src=take.peaks, max=Math.max(1,...src);
+    amps=Array.from({length:w},(_,j)=>{
+      const a=Math.floor((left+j*total/w)*src.length/take.duration);
+      const b=Math.ceil((left+(j+1)*total/w)*src.length/take.duration);
+      return Math.max(0,...src.slice(a,b))/max;
+    });
+    if(cache.size>10)cache.clear();
+    cache.set(key,amps);
+  }
+  if(whole){
+    ctx.fillStyle='#1d4b55';ctx.fillRect(x(start),0,x(end)-x(start),h);
+  }
+  for(let j=0;j<w;j++){
+    const height=Math.max(1,amps[j]*h*.92);
+    ctx.fillStyle=whole&&(j<x(start)||j>x(end))?'#517180':j<x(pos)?'#87f2cc':'#51a9b1';
+    ctx.fillRect(j,(h-height)/2,1,height);
+  }
+  if(whole){
+    ctx.fillStyle='#94ffe0';
+    for(const t of [start,end])ctx.fillRect(x(t)-1,0,2,h);
+  }
+  ctx.fillStyle='#ff684c';ctx.fillRect(clamp(x(pos),1,w-1)-1,0,2,h);
+}
+function fraction(e){
+  const r=e.currentTarget.getBoundingClientRect();
+  return clamp((e.clientX-r.left)/r.width,0,1);
+}
+$('wave').onclick=e=>seek(fraction(e)*seconds());
+function upload(file){
+  if(!file||!askLeave())return;
+  stop();
+  task('Decoding your recording…',async()=>{
+    const data=new FormData();data.append('file',file);
+    const p=await api('/api/upload',{method:'POST',body:data});
+    await list();await openTake(p);chooseRegion();
+  });
+}
+$('upload').onclick=()=>$('file').click();
+$('file').onchange=e=>{upload(e.target.files[0]);e.target.value='';};
+window.ondragover=e=>{e.preventDefault();if(!$('selection').open)$('drop').hidden=false;};
+window.ondragleave=e=>{if(!e.relatedTarget)$('drop').hidden=true;};
+window.ondrop=e=>{
+  e.preventDefault();$('drop').hidden=true;
+  if(!$('selection').open&&$('busy').hidden)upload(e.dataTransfer.files[0]);
+};
+function showRegion(){
+  const a=+$('start').value,b=+$('end').value;
+  waveform('overview',a,b,preview.paused?a:preview.currentTime);
+  $('regionTime').textContent=stamp(a)+' – '+stamp(b)+'   ·   '+(b-a).toFixed(2)+' s';
+}
+function endPreview(){preview.pause();$('preview').textContent='▶ Preview';}
+function chooseRegion(){
+  stop();endPreview();preview.src=base()+'/audio/mix';preview.preload='metadata';
+  $('start').value=take.start;$('end').value=take.end;
+  $('start').max=$('end').max=take.duration;
+  $('bpm').value=take.notes.length?+take.bpm.toFixed(4):'';
+  $('source').value=take.stem?'guitar':'mix';
+  $('source').options[1].disabled=!hasDemucs&&!take.stem;
+  $('stemInfo').textContent=hasDemucs?'Demucs separates guitar and backing locally. First use downloads the model and may take several minutes.':'Mix analysis is ready. Run setup-stems.sh in WSL to enable guitar and backing separation.';
+  $('error').textContent='';$('selection').showModal();showRegion();
+}
+$('region').onclick=chooseRegion;
+$('close').onclick=()=>$('selection').close();
+$('selection').onclose=endPreview;
+$('start').oninput=$('end').oninput=()=>{endPreview();showRegion();};
+$('overview').onpointerdown=e=>{
+  endPreview();e.currentTarget.setPointerCapture(e.pointerId);
+  dragStart=fraction(e)*take.duration;
+};
+$('overview').onpointermove=e=>{
+  if(dragStart===null)return;
+  const t=fraction(e)*take.duration;
+  $('start').value=Math.min(t,dragStart).toFixed(3);
+  $('end').value=Math.min(take.duration,+Math.max(t,dragStart).toFixed(3));
+  showRegion();
+};
+$('overview').onlostpointercapture=()=>{dragStart=null;};
+$('preview').onclick=async()=>{
+  if(!preview.paused){endPreview();return;}
+  preview.currentTime=+$('start').value;
+  try{await preview.play();$('preview').textContent='Ⅱ Pause';}
+  catch(e){$('error').textContent=e.message;}
+};
+$('analysis').onsubmit=async e=>{
+  e.preventDefault();endPreview();
+  if(!askLeave())return;
+  const data={};
+  for(const id of ['start','end','bpm','low','home'])data[id]=+$(id).value;
+  data.source=$('source').value;
+  $('run').disabled=$('close').disabled=true;
+  $('selection').oncancel=e=>e.preventDefault();
+  $('error').textContent=data.source==='guitar'?'Separating guitar and analyzing…':'Building your take…';
+  try{
+    const p=await api(base()+'/analyze',body(data));
+    await list();$('selection').close();await openTake(p);
+    if(data.source==='blank')toggleEdit(true);
+  }catch(e){$('error').textContent=e.message;}
+  finally{$('run').disabled=$('close').disabled=false;$('selection').oncancel=null;}
+};
+
+// Each SVG bar is 16 equal columns. Use the same coordinates for drawing,
+// click-to-seek, note entry and the moving line to avoid drift at any zoom.
+const X=31, W=29, H=17, Y=58, width=504;
+const text=(x,y,v,size=12,color='#456272',weight=600,anchor='middle')=>
+  '<text x="'+x+'" y="'+y+'" text-anchor="'+anchor+'" fill="'+color+'" font-size="'+size+'" font-weight="'+weight+'">'+v+'</text>';
+function noteLabel(n){
+  const f=n.f,target=f+n.amount;
+  return {pick:String(f),bend:f+'b'+target,release:f+'b'+target+'r',vibrato:f+'~',
+          hammer:'h'+f,pull:'p'+f,slide:'/'+f,trill:f+'tr'+target}[n.fx];
+}
+function barSVG(b,grid){
+  let html='<svg class="bar" viewBox="0 0 504 163" id="bar'+b+'" tabindex="0" role="button" aria-label="Bar '+(b+1)+'">';
+  html+=text(12,18,'BAR '+String(b+1).padStart(2,'0'),12,'#007162',760,'start');
+  html+=text(493,18,stamp(take.start+b*16*step()),12,'#536b79',600,'end');
+  const count=Math.min(16,cells()-b*16);
+  for(let j=0;j<count;j++){
+    const x=X+j*W;
+    if(j%8<4)html+='<rect x="'+x+'" y="26" width="29" height="128" fill="#eef5f5"/>';
+    html+=text(x+W/2,41,j%4?['','e','&amp;','a'][j%4]:j/4+1,12,j%4?'#65808c':'#193044',j%4?480:780);
+    if(j%4===0)html+='<path d="M'+x+' 49v101" stroke="#bdd1d6"/>';
+  }
+  html+='<rect id="sel'+b+'" width="29" height="125" y="27" fill="#ffdda1" visibility="hidden"/>';
+  strings.forEach((s,j)=>{
+    const y=Y+H*j;
+    html+=text(14,y+4,s,12)+'<path d="M31 '+y+'h'+W*count+'" stroke="#92a8b1" stroke-width="'+(.75+j*.12)+'"/>';
+  });
+  html+='<path d="M31 58v85 M'+(X+W*count)+' 58v85" stroke="#203d4d"/>';
+  for(let j=0;j<count;j++){
+    const tick=b*16+j,n=grid[tick];
+    if(!n)continue;
+    const x=X+(j+.5)*W,y=Y+n.s*H;
+    if(n.t!==tick){
+      if(n.t>=b*16 && (tick-n.t)*W<noteLabel(n).length*9)continue;
+      html+='<circle cx="'+x+'" cy="'+y+'" r="1.8" fill="#22887d"/>';
+      continue;
+    }
+    const word=noteLabel(n), available=Math.min(count-j,n.d)*W-2;
+    const size=Math.min(15,available/(word.length*.61)),w=Math.min(available,word.length*size*.61+5);
+    const center=x+Math.max(0,(w-26)/2);
+    html+='<g id="note'+tick+'"><rect x="'+(center-w/2)+'" y="'+(y-8)+'" width="'+w+'" height="16" rx="3" fill="white"/>'+
+      text(center,y+size*.34,word,size,n.fx==='pick'?'#142d3e':'#007062',738)+'</g>';
+  }
+  return html+'<g id="line'+b+'" visibility="hidden" fill="#e43a23"><path d="M0 48V152" stroke="#e43a23" stroke-width="3" opacity=".83"/><path d="M-6 45H6L0 53Z M-6 158H6L0 150Z"/></g></svg>';
+}
+let grid=[];
+function drawScore(){
+  // Refresh the suggested scale on a new take or edit, never on every frame.
+  neck.load(take);
+  grid=Array(cells()).fill(null);
+  for(const n of take.notes)grid.fill(n,n.t,n.t+n.d);
+  let score='';
+  for(let b=0;b<bars();b+=2){
+    score+='<div class="system">'+barSVG(b,grid)+(b+1<bars()?barSVG(b+1,grid):'')+'</div>';
+  }
+  $('score').innerHTML=score;previousBar=-1;lastHit=-1;
+  for(let b=0;b<bars();b++){
+    const bar=$('bar'+b);
+    bar.onclick=e=>{
+      const r=bar.getBoundingClientRect();
+      const x=(e.clientX-r.left)*width/r.width,y=(e.clientY-r.top)*163/r.height;
+      const tick=Math.min(cells()-1,b*16+clamp(Math.floor((x-X)/W),0,15));
+      if(editing&&y>46){
+        const noteGroup=e.target.closest('g[id^="note"]');
+        const t=noteGroup?+noteGroup.id.slice(4):tick;
+        selectCell(t,clamp(Math.round((y-Y)/H),0,5));
+      }else seek(tick*step());
+    };
+    bar.onkeydown=e=>{if(e.key==='Enter')seek(b*16*step());};
+  }
+  paint();
+}
+
+// Edits operate on a single lead voice. Reject overlapping note starts, but
+// allow a new attack to shorten the tail of the preceding note.
+strings.forEach((s,i)=>$('string').add(new Option((i+1)+' · '+s,i)));
+function toggleEdit(on){
+  editing=on;$('edit').setAttribute('aria-pressed',on);
+  $('score').classList.toggle('editing',on);
+  $('help').textContent=on?'Click a fret to change it, or click a string to insert. Use Hear fret to preview.':'Click any beat to jump there. Press Space to play or pause.';
+  if(selection>=0)$('sel'+Math.floor(selection/16))?.setAttribute('visibility','hidden');
+  $('editor').hidden=true;selection=-1;
+}
+$('edit').onclick=()=>toggleEdit(!editing);
+function pitchInfo(){
+  const midi=tuning[+$('string').value]+(+$('fret').value);
+  $('pitch').textContent=('C C♯ D E♭ E F F♯ G A♭ A B♭ B'.split(' ')[midi%12]||'')+(Math.floor(midi/12)-1);
+  $('amountBox').hidden=!['trill','bend','release'].includes($('fx').value);
+  $('amount').disabled=$('amountBox').hidden;
+}
+$('string').onchange=$('fret').oninput=$('fx').onchange=pitchInfo;
+function selectCell(t,s){
+  stop();toggleEdit(true);selection=t;
+  const hit=take.notes.find(n=>n.t===t);
+  const n=hit||{s,f:0,d:1,fx:'pick',amount:2};
+  const col=$('sel'+Math.floor(t/16));
+  col.setAttribute('visibility','visible');col.setAttribute('x',X+(t%16)*W);
+  $('slot').value=t%16+1;
+  $('slot').max=Math.min(16,cells()-16*Math.floor(t/16));
+  $('slot').setCustomValidity('');
+  $('duration').setCustomValidity('');
+  $('position').textContent='Bar '+(1+Math.floor(t/16))+' · '+(1+Math.floor((t%16)/4))+['','e','&','a'][t%4];
+  $('editor').hidden=false;
+  $('string').value=n.s;$('fret').value=n.f;$('duration').value=n.d;
+  $('fx').value=n.fx;$('amount').value=n.amount;$('remove').disabled=!hit;
+  $('apply').textContent=hit?'Apply':'Insert';pitchInfo();seek(t*step());
+  const box=$('bar'+Math.floor(t/16)).getBoundingClientRect();
+  const bottom=$('dock').getBoundingClientRect().bottom;
+  if(box.top<bottom)window.scrollBy(0,box.top-bottom-12);
+  $('fret').focus({preventScroll:true});$('fret').select();
+}
+function commit(next){
+  stop();take.notes=next;guideDirty=true;
+  toggleEdit(true);drawScore();mark(true);warn('');
+}
+function change(remove){
+  if(selection<0)return;
+  const t=16*Math.floor(selection/16)+Number($('slot').value)-1;
+  const next=take.notes.filter(n=>n.t!==selection).map(n=>({...n}));
+  if(!remove){
+    if(next.some(n=>n.t===t)){
+      $('slot').setCustomValidity('A note already starts here. Choose a free slot.');
+      $('slot').reportValidity();return;
+    }
+    const n={t,s:+$('string').value,f:+$('fret').value,d:+$('duration').value,
+             fx:$('fx').value,amount:+$('amount').value||2};
+    const limit=next.find(v=>v.t>t)?.t??cells();
+    if(t+n.d>limit){$('duration').setCustomValidity('At most '+(limit-t)+' sixteenths fit here.');$('duration').reportValidity();return;}
+    for(const v of next)if(v.t<t&&v.t+v.d>t)v.d=t-v.t;
+    next.push(n);next.sort((a,b)=>a.t-b.t);
+  }
+  past.push(take.notes);if(past.length>100)past.shift();future=[];
+  commit(next);
+}
+$('slot').oninput=$('duration').oninput=()=>{
+  $('duration').setCustomValidity('');
+  $('slot').setCustomValidity('');
+};
+// Audition just the proposed fret before committing it to the lead line.
+let audition;
+$('listen').onclick=async()=>{
+  if(!$('fret').reportValidity())return;
+  audition??=new AudioContext();
+  await audition.resume();
+  const osc=audition.createOscillator(),gain=audition.createGain();
+  const midi=tuning[+$('string').value]+Number($('fret').value);
+  osc.type='triangle';osc.frequency.value=440*2**((midi-69)/12);
+  const now=audition.currentTime;
+  gain.gain.setValueAtTime(.001,now);
+  gain.gain.exponentialRampToValueAtTime(.23,now+.008);
+  gain.gain.exponentialRampToValueAtTime(.001,now+.72);
+  osc.connect(gain).connect(audition.destination);
+  osc.start();osc.stop(now+.75);
+};
+$('editor').onsubmit=e=>{e.preventDefault();change(false);};
+$('remove').onclick=()=>change(true);
+$('undo').onclick=()=>{if(past.length){future.push(take.notes);commit(past.pop());}};
+$('redo').onclick=()=>{if(future.length){past.push(take.notes);commit(future.pop());}};
+
+// The audio clock is authoritative. Multiplying it by playbackRate here would
+// double-count the speed change and throw the playhead out of sync.
+function bounds(){
+  return looping?[(+$('lo').value-1)*16*step(),Math.min(seconds(),+$('hi').value*16*step())]:[0,seconds()];
+}
+function speed(value){
+  const n=clamp(Math.round(value),25,150);
+  $('rate').value=n;$('percent').textContent=n+'%';
+  $('tempo').textContent=Math.round(take.bpm*n/100)+' BPM';
+  $('rate').setAttribute('aria-valuetext',n+' percent');
+  document.querySelectorAll('[data-rate]').forEach(b=>b.classList.toggle('chosen',+b.dataset.rate===n));
+  player.preservesPitch=true;player.playbackRate=n/100;
+}
+$('rate').oninput=e=>speed(+e.target.value);
+$('minus').onclick=()=>speed(+$('rate').value-5);
+$('plus').onclick=()=>speed(+$('rate').value+5);
+document.querySelectorAll('[data-rate]').forEach(b=>b.onclick=()=>speed(+b.dataset.rate));
+function stop(){
+  player.pause();$('play').textContent='▶ Play';
+}
+function seek(t){
+  cursorTime=clamp(t,0,seconds());
+  const [lo,hi]=bounds();
+  if(looping&&(cursorTime<lo-.00001||cursorTime>=hi))setLoop(false);
+  if(player.readyState>=1)player.currentTime=offset()+cursorTime;
+  paint();
+}
+function setLoop(on){
+  looping=on;$('loop').textContent=on?'On':'Off';$('loop').setAttribute('aria-pressed',on);
+  if(on)seek(bounds()[0]);
+}
+$('loop').onclick=()=>setLoop(!looping);
+$('lo').onchange=()=>{if(+$('lo').value>+$('hi').value)$('hi').value=$('lo').value;setLoop(true);};
+$('hi').onchange=()=>{if(+$('hi').value<+$('lo').value)$('lo').value=$('hi').value;setLoop(true);};
+$('restart').onclick=()=>seek(bounds()[0]);
+
+// Wait for metadata before setting currentTime. This is especially important
+// for large source WAVs fetched with HTTP byte ranges.
+async function ready(audio){
+  if(audio.error)throw Error('Unable to load the audio file.');
+  if(audio.readyState>=1)return;
+  await new Promise((resolve,reject)=>{
+    const done=()=>{
+      audio.removeEventListener('loadedmetadata',ok);audio.removeEventListener('error',bad);
+    };
+    function ok(){done();resolve();}
+    function bad(){done();reject(Error('Could not decode audio.'));}
+    audio.addEventListener('loadedmetadata',ok);audio.addEventListener('error',bad);
+  });
+}
+async function prepare(){
+  const source=$('audio').value;
+  if(source==='guide'&&guideDirty){
+    const file=await api(base()+'/render/wav',body(changed()),true);
+    if(guideURL)URL.revokeObjectURL(guideURL);
+    guideURL=URL.createObjectURL(file);guideDirty=false;
+  }
+  const url=source==='guide'?guideURL:base()+'/audio/'+source;
+  if(source==='mix')player=mix;
+  else if(player.getAttribute('src')!==url)player=new Audio(url);
+  await ready(player);
+  speed(+$('rate').value);
+  player.currentTime=offset()+cursorTime;
+  const track=player;
+  player.onended=()=>{
+    if(player!==track)return;
+    if(looping){seek(bounds()[0]);play();}
+    else {cursorTime=seconds();stop();paint();}
+  };
+}
+async function play(){
+  if(!take)return;
+  const [lo,hi]=bounds();
+  if(cursorTime>=hi-.003||cursorTime<lo)cursorTime=lo;
+  await task('Preparing audio…',async()=>{
+    await prepare();
+    await player.play();
+    $('play').textContent='Ⅱ Pause';paint();followBar();
+  });
+}
+$('play').onclick=()=>player.paused?play():stop();
+$('audio').onchange=()=>{
+  const resume=!player.paused;stop();
+  if(resume)play();
+};
+document.addEventListener('keydown',e=>{
+  if(e.code==='Space'&&!$('selection').open&&$('busy').hidden&&!/INPUT|SELECT|BUTTON/.test(e.target.tagName)){
+    e.preventDefault();$('play').click();
+  }
+});
+function followBar(){
+  if(!$('follow').checked||player.paused||previousBar<0)return;
+  const r=$('bar'+previousBar).getBoundingClientRect();
+  const top=$('dock').getBoundingClientRect().bottom;
+  if(r.bottom>innerHeight-8||r.top<top+2)
+    window.scrollBy({top:r.top-$('dock').offsetHeight-28,behavior:'smooth'});
+}
+function paint(){
+  if(!take||!grid.length)return;
+  const exact=Math.min(cells(),cursorTime/step()+1e-8);
+  const tick=clamp(Math.floor(exact),0,cells()-1),bar=Math.floor(tick/16);
+  if(previousBar!==bar){
+    if(previousBar>=0){
+      $('bar'+previousBar).classList.remove('active');
+      $('line'+previousBar).setAttribute('visibility','hidden');
+    }
+    previousBar=bar;$('bar'+bar).classList.add('active');followBar();
+  }
+  const line=$('line'+bar);
+  line.setAttribute('visibility','visible');
+  line.setAttribute('transform','translate('+(X+(exact-16*bar)*W).toFixed(3)+' 0)');
+  const hit=grid[tick]?.t??-1;
+  // The neck and the red cursor always use the same fractional grid position.
+  neck.show(cursorTime>=seconds()?null:grid[tick],exact);
+  if(hit!==lastHit){
+    if(lastHit>=0)$('note'+lastHit).firstChild.setAttribute('fill','white');
+    if(hit>=0)$('note'+hit).firstChild.setAttribute('fill','#83ead1');
+    lastHit=hit;
+  }
+  $('clock').textContent=stamp(cursorTime+take.start);
+  $('location').textContent='Bar '+(bar+1)+' · Beat '+(1+Math.floor(tick%16/4));
+  waveform('wave',take.start,take.end,cursorTime+take.start);
+}
+function syncPlayer(){
+  if(!player.paused&&take){
+    const [lo,hi]=bounds();
+    cursorTime=clamp(player.currentTime-offset(),0,seconds());
+    if(cursorTime>=hi){
+      if(looping)seek(lo);
+      else {cursorTime=hi;stop();}
+    }
+    paint();
+  }
+}
+function frame(){
+  syncPlayer();
+  if($('selection').open&&!preview.paused){
+    if(preview.currentTime>=+$('end').value)endPreview();
+    showRegion();
+  }
+  requestAnimationFrame(frame);
+}
+window.onresize=()=>{paint();if($('selection').open)showRegion();};
+task('Loading FretScope…',async()=>{
+  await list();await openTake(await api('/api/takes/'+$('takes').value));frame();
+});

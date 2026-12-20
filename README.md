@@ -1,1 +1,124 @@
-# fretscope
+# FretScope
+
+Turn a recording into editable guitar tab and practice it at your own pace. FretScope runs locally on Linux or Ubuntu under WSL. A synchronized fretboard shows the selected scale and the current finger position.
+
+## Start here
+
+1. Clone the repository and open it in your terminal.
+
+   ```bash
+   git clone https://github.com/kumdorobot/fretscope.git
+   cd fretscope
+   ```
+
+2. In Ubuntu on WSL, install FFmpeg if needed. Use Python 3.12 with uv, or Python 3.12 with the venv module. The uv route can fetch Python automatically.
+
+   ```bash
+   sudo apt update
+   sudo apt install -y ffmpeg
+   uv --version
+   ```
+
+   If you need uv, follow the [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/). For a system Python 3.12 installation without uv, install the matching python3-venv package.
+
+3. Run `bash start.sh` and open [FretScope](http://127.0.0.1:8765) in your browser. On WSL, `bash start.sh --open` opens your Windows browser automatically. Keep the terminal open. Stop the server with Ctrl+C.
+
+   You can also double-click **FretScope.cmd** from a Windows drive with Ubuntu as the default WSL distribution.
+
+The first launch installs dependencies inside .venv without modifying system Python. Future launches reuse them. For faster installs and database access, clone into your WSL home directory and launch there with bash start.sh --open. If the machine has multiple WSL distributions, use the terminal method in the distribution where you installed FFmpeg.
+
+## First five minutes
+
+- Press Play on the demo. Drag Speed to **50%** for a 60 BPM practice tempo. Use + or − for five percentage points at a time, or focus the slider and press the arrow keys for one point. Browser pitch preservation is enabled.
+- Loop bars 7–8 to practice string skips and the final resolution. The red line reads the audio clock. Switch between Original mix and Tab guide to hear the study with or without the metronome.
+- Select **Edit notes**. Click a fret to change it or a string in an empty column to insert. The beat slot runs from 1 to 16 within the bar. Duration is counted in sixteenths. A new note can shorten a preceding sustain. Starting two notes at the same slot is blocked.
+- Use **Hear fret** to audition the base pitch. Set a technique and press Apply. A bend on fret 13 with two semitones targets fret 15. Slide in uses the previous note as its starting pitch. Hammer-ons and pull-offs change the guide attack. The guide is a synthesized reference.
+- Undo and Redo work on note changes within the current session. Click the large title to rename a take. Use **Save** before leaving. Exports include your current edits even if you have not saved them yet.
+- To compare the example with the algorithm, select **Select region**, keep its boundaries, clear the tempo field for automatic detection and choose **Create take**. The program creates a sibling take with the same source audio. Your existing saved take stays in the menu.
+
+## Fretboard view
+
+Press **Fretboard** beside Follow to swap the waveform for a 24-fret neck. Press it again to hide the neck. Use **↗** to open a separate window, drag it to another display and press **Dock** to bring it back. If your browser blocks pop-ups the inline neck stays available. On a phone the neck scrolls horizontally to follow your hand.
+
+- The top string is high e. Column 0 means an open string.
+- Mint dots mark the root. Coral marks the current finger position. A ring shows a bend target without suggesting a second picked note. Amber marks a pitch outside the selected scale.
+- Choose **Notes** or **Degrees** to see pitch names or scale degrees relative to the root. The live readout gives the pitch, string, fret and degree. The dots follow the written part, so they follow the same notes when you switch to backing playback.
+- **Auto** compares the pitches in the whole take with the twelve natural minor scales. Each also fits its relative major, so treat the result as a suggestion. Choose the root and scale manually to explore another interpretation. For the included demo, pick E♭ and Major for the relative major, or C and Harmonic minor to see B natural as the seventh. Returning to Auto restores the natural minor suggestion.
+- In the app, applying edits updates the analysis. Display choices are temporary and do not alter notes or audio. Standalone HTML exports include the same fretboard.
+
+To update an existing checkout, stop the server, run `git pull --ff-only`, and restart. Refresh the browser if it still shows the previous controls.
+
+## Your own music
+
+Drop a local MP3, WAV or FLAC on the page. Drag across the full waveform, then refine the start and end in seconds. Preview the selection. The first selected instant is bar 1, beat 1. Leave the BPM field empty to estimate tempo, or supply the known BPM. A steady drum pulse helps. If the result has twice or half the expected tempo, enter the correct value and create another take.
+
+Use **E3** for a typical lead and **C4** to reduce interference from bass and low chords. Use **E2** to include the whole standard-tuned neck. Preferred fret is a suggestion for the fingering algorithm. Use **Empty tab** for manual transcription. Import accepts up to 15 minutes and 350 MiB per file. A take spans up to three minutes. For longer solos, select multiple passages.
+
+The detector estimates a single lead note at a time over a fixed 4/4 sixteenth-note grid. It cannot reliably resolve chords, triplets, tempo changes, or overlapping voices. Bends, vibrato, slides and legato are suggestions. Sustain dots indicate where an attack continues. When a likely bend is split into two attacks, delete the target attack, extend the first note and set its bend amount. The location of a fretted note on a recording is inherently ambiguous.
+
+## Optional guitar separation
+
+The basic app works without a GPU. For isolated guitar and backing playback, stop the server and run
+
+```bash
+bash setup-stems.sh
+bash start.sh --open
+```
+
+This optional setup needs uv. It installs Demucs and a matching PyTorch/torchaudio pair in a separate .stems environment. Allow several GB for packages and model weights. The first separation downloads the six-source model. Choose **Select region → Demucs guitar → Create take**. Then choose Guitar stem or Backing track in the audio menu. Demucs may take minutes on CPU. The guitar stem may contain rhythm guitar, leakage or missing notes.
+
+If you already installed Demucs in a WSL virtual environment, point the server at that executable instead of installing it again.
+
+```bash
+FRETSCOPE_DEMUCS="$HOME/path/to/venv/bin/demucs" bash start.sh --open
+```
+
+Demucs chooses an available device by default. To check CUDA with the optional install, run
+
+```bash
+.stems/bin/python -c "import torch; print(torch.cuda.is_available())"
+```
+
+If the GPU runs out of memory, start with `FRETSCOPE_DEVICE=cpu bash start.sh`. See the [Demucs model and command reference](https://github.com/facebookresearch/demucs#separating-tracks).
+
+## Data and export
+
+- Local SQLite holds the project list, grid settings, waveform peaks and notes. Each imported song has a decoded stereo WAV. Analysis takes reuse it. Allow approximately 10 MiB per minute for the source WAV and additional space for stems.
+- Back up the entire **data** folder with the server stopped. To use another directory set FRETSCOPE_DATA before starting. The first launch seeds the example automatically. FretScope generates the demo audio locally from a C minor study. Keep exported practice pages private if they contain private recordings.
+- The server binds to localhost. Audio processing runs locally. Initial package and optional model downloads require internet access.
+- **Export → Practice HTML** creates a read-only player with the selected audio and synthesized guide embedded. It runs offline in a desktop browser, without WSL. A long selection can produce a large HTML file.
+- PDF is the print layout. MIDI includes tempo and pitch wheel movements. WAV is the synthesized guide. JSON records the editable note values and timing, without audio. MusicXML carries pitches, durations and string/fret numbers. In Guitar Pro 8 use [File → Import → MusicXML](https://www.guitar-pro.com/docs/gp8/import-export/import/import-musicxml-powertab-tabledit). Some articulations are text annotations and may be lost in import.
+
+## Follow the code
+
+| File | Where to begin |
+| --- | --- |
+| static/index.html and style.css | Controls, waveform, editor and sticky transport |
+| static/neck.js | Scale suggestion, fret positions, technique markers and pop-out view |
+| static/app.js | chooseRegion, drawScore, selectCell, prepare and frame |
+| app.py | import_song, analyze, update and render |
+| engine.py | guess_bpm, track, transcribe, positions, contour and guide |
+| portable.py | Self-contained practice page export |
+| scores.py | pdf, midi and musicxml |
+| demo/solo.json | A small readable example of each note field |
+| tests/ | Audio, workflow and player tests |
+
+For example, a note with `t=16, d=4, s=0, f=13, fx="bend", amount=2` begins at bar 2, lasts a quarter note and bends the high e from F to G. The start in song seconds is `take.start + t * 15 / take.bpm`. Both the synthesis engine and the playback line use that relationship.
+
+The detector computes short Fourier transforms at 10 ms intervals, ranks pitch candidates by harmonic strength, groups observations into rhythmic cells, then uses dynamic programming to choose string and fret combinations across the phrase. To experiment, change the harmonic weights in track or the movement costs in positions. Run a fresh analysis to compare it with your previous take.
+
+## Developer checks
+
+From the project folder after first launch, run
+
+```bash
+uv pip install --python .venv/bin/python httpx
+.venv/bin/python -m unittest discover -s tests -v
+node tests/player.cjs
+```
+
+The Node test uses Node 20+ and simulates the browser clock and document. It requires no npm packages. The Python tests use temporary storage and a fake separator to check routing without downloading the model. They do not exercise real GPU inference. Node and httpx are only needed for development tests.
+
+## License
+
+See the [GNU Affero General Public License v3.0](LICENSE).

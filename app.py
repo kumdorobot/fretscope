@@ -1,0 +1,307 @@
+"""Local API. Run with ./start.sh from WSL, then open localhost:8765."""
+import io
+import json
+import math
+import os
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import uuid
+from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from scipy.io import wavfile
+from scipy.signal import resample_poly
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+import engine
+import scores
+import portable
+
+ROOT = Path(__file__).resolve().parent
+DATA = Path(os.environ.get('FRETSCOPE_DATA', ROOT/'data')).expanduser().resolve()
+DEMUCS = os.environ.get('FRETSCOPE_DEMUCS') or shutil.which('demucs')
+RATE = 44100
+LIMIT = 900  # maximum song length in seconds
+
+
+class Note(BaseModel):
+    # String 0 = high e. Tick 0 = start of the selected passage.
+    t: int = Field(ge=0)
+    d: int = Field(ge=1, le=64)
+    s: int = Field(ge=0, le=5)
+    f: int = Field(ge=0, le=24)
+    fx: Literal['pick','hammer','pull','slide','bend','release','vibrato','trill']
+    amount: int = Field(ge=1, le=5, default=2)
+
+
+class Changes(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    notes: list[Note] = Field(max_length=4000)
+    version: int = Field(ge=0)
+
+
+class Analysis(BaseModel):
+    start: float = Field(ge=0, le=LIMIT)
+    end: float = Field(gt=0, le=LIMIT)
+    bpm: float = Field(ge=0, le=240)
+    low: int = Field(ge=40, le=76)
+    home: int = Field(ge=0, le=22)
+    source: Literal['mix','guitar','blank'] = 'mix'
+
+
+@contextmanager
+def db():
+    # Each worker gets a short-lived connection. Never hold a write lock
+    # while FFmpeg, inference, or a model download is running.
+    conn=sqlite3.connect(DATA/'projects.sqlite', timeout=15)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def fetch(key):
+    with db() as conn:
+        row = conn.execute('SELECT body,version FROM tabs WHERE id=?',(key,)).fetchone()
+    if not row:
+        raise HTTPException(404,'Take not found')
+    return dict(json.loads(row[0]), id=key, version=row[1])
+
+
+def save_new(info, key=None):
+    key=key or uuid.uuid4().hex
+    with db() as conn:
+        conn.execute('INSERT OR IGNORE INTO tabs VALUES (?,?,0)',(key,json.dumps(info)))
+    return fetch(key)
+
+
+def run(cmd, timeout=180):
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(422, 'Processing timed out. Try a shorter selection.')
+    except (OSError, subprocess.CalledProcessError) as exc:
+        msg=(getattr(exc,'stderr',None) or str(exc).encode()).decode(errors='replace')
+        raise HTTPException(422, msg.strip()[-500:] or 'Audio processing failed.')
+
+
+def decode(src, dst, fmt):
+    # Explicit demuxer and protocol keep user uploads local. Decode once so
+    # seeking, analysis and playback use the exact same sample positions.
+    run(['ffmpeg','-nostdin','-v','error','-y','-protocol_whitelist','file',
+         '-f',fmt,'-i',str(src),'-t',str(LIMIT+1),'-vn','-map_metadata','-1',
+         '-ar',str(RATE),'-ac','2','-c:a','pcm_s16le',str(dst)])
+
+
+def import_song(src, name, fmt, demo=None):
+    asset=uuid.uuid4().hex
+    audio=DATA/(asset+'.wav')
+    try:
+        decode(src,audio,fmt)
+        _, samples=wavfile.read(audio,mmap=True)
+        duration=len(samples)/RATE
+        if not .25 <= duration <= LIMIT:
+            raise HTTPException(422, 'Choose a song between 0.25 seconds and 15 minutes.')
+        # A small peak envelope is enough to draw a whole song in the browser.
+        stride=math.ceil(len(samples)/6000)
+        # Slice before converting sample type to keep long recordings cheap.
+        peaks=np.array([int(np.max(np.abs(samples[j:j+stride].astype('i4'))))
+                        for j in range(0,len(samples),stride)])
+        info=dict(asset=asset,duration=duration,peaks=peaks.tolist(),name=name[:120],
+                  notes=[],start=0,end=min(60,duration),bpm=120,stem=None,source='mix')
+        if demo:
+            info.update(demo)
+        return save_new(info,'demo' if demo else None)
+    except Exception:
+        audio.unlink(missing_ok=True)
+        raise
+
+
+def seed_demo():
+    """Build a practice mix from the tab so a clone needs no recorded audio."""
+    demo = json.loads((ROOT / 'demo/solo.json').read_text())
+    rate, lead = wavfile.read(io.BytesIO(engine.guide(demo)))
+    # Mix in a short click on each quarter note. Switching to Tab guide
+    # removes the click, which makes the two playback modes easy to compare.
+    mix = lead.astype('float32')
+    beat = 60 / demo['bpm']
+    t = np.arange(round(rate * .055)) / rate
+    for i, sec in enumerate(np.arange(0, demo['end'], beat)):
+        start = round(sec * rate)
+        tone = 1250 if i % 4 == 0 else 900
+        click = 6900 * np.sin(2 * np.pi * tone * t) * np.exp(-85 * t)
+        mix[start:start + len(click)] += click[:len(mix) - start]
+    with tempfile.TemporaryDirectory(dir=DATA) as folder:
+        path = Path(folder) / 'study.wav'
+        wavfile.write(path, rate, mix.clip(-32768, 32767).astype('int16'))
+        import_song(path, demo['name'], 'wav', demo)
+
+
+@asynccontextmanager
+async def lifespan(_):
+    DATA.mkdir(exist_ok=True,parents=True)
+    with db() as conn:
+        conn.execute('CREATE TABLE IF NOT EXISTS tabs(id TEXT PRIMARY KEY,body TEXT,version INTEGER)')
+        first=not conn.execute("SELECT 1 FROM tabs WHERE id='demo'").fetchone()
+    if first:
+        seed_demo()
+    yield
+
+
+app=FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
+app.add_middleware(TrustedHostMiddleware,allowed_hosts=['localhost','127.0.0.1'])
+
+
+@app.middleware('http')
+async def local_only(request: Request, call_next):
+    # External web pages can't send this custom header without a CORS preflight.
+    if request.method not in ('GET','HEAD') and request.headers.get('X-FretScope')!='1':
+        return Response('Use the local FretScope page.',403)
+    response=await call_next(request)
+    response.headers['X-Frame-Options']='DENY'
+    response.headers['Cache-Control']='no-store'
+    return response
+
+
+@app.get('/api/takes')
+def takes():
+    with db() as conn:
+        rows=conn.execute("SELECT id,json_extract(body,'$.name') FROM tabs ORDER BY rowid DESC")
+        return dict(items=[dict(id=k,name=n) for k,n in rows],demucs=bool(DEMUCS))
+
+
+@app.post('/api/upload')
+def upload(file: UploadFile):
+    fmt=Path(file.filename or '').suffix.lower().lstrip('.')
+    if fmt not in ('mp3','wav','flac'):
+        raise HTTPException(422,'Use MP3, WAV or FLAC.')
+    if file.size and file.size>350*1024**2:
+        raise HTTPException(413,'Maximum file size is 350 MiB.')
+    with tempfile.NamedTemporaryFile(suffix='.'+fmt) as tmp:
+        shutil.copyfileobj(file.file,tmp)
+        tmp.flush()
+        return import_song(tmp.name,Path(file.filename).stem or 'New recording',fmt)
+
+
+@app.get('/api/takes/{key}')
+def read_take(key: str):
+    return fetch(key)
+
+
+@app.get('/api/takes/{key}/audio/{track}')
+def audio(key: str, track: Literal['mix','guitar','backing']):
+    info=fetch(key)
+    if track=='mix':
+        path=DATA/(info['asset']+'.wav')
+    else:
+        if not info['stem']:
+            raise HTTPException(404,'Separate this selection first.')
+        path=DATA/(info['stem']+'-'+track+'.wav')
+    return FileResponse(path, media_type='audio/wav')
+
+
+def separate(audio, start, end):
+    """Use a separate Demucs environment so PyTorch can be upgraded independently."""
+    if not DEMUCS:
+        raise HTTPException(422,'Set up Demucs with ./setup-stems.sh first.')
+    with tempfile.TemporaryDirectory(dir=DATA) as tmp:
+        clip=Path(tmp)/'region.wav'
+        run(['ffmpeg','-v','error','-ss',str(start),'-i',str(audio),'-t',str(end-start),str(clip)])
+        cmd=[DEMUCS,'-n','htdemucs_6s','--two-stems','guitar','--segment','6',
+             '-o',tmp]
+        if os.environ.get('FRETSCOPE_DEVICE'):
+            cmd.extend(['-d',os.environ['FRETSCOPE_DEVICE']])
+        run([*cmd,str(clip)],timeout=3600)
+        folder=Path(tmp)/'htdemucs_6s'/'region'
+        token=uuid.uuid4().hex
+        for src, dst in [('guitar','guitar'),('no_guitar','backing')]:
+            shutil.copyfile(folder/(src+'.wav'), DATA/(token+'-'+dst+'.wav'))
+    return token
+
+
+@app.post('/api/takes/{key}/analyze')
+def analyze(key: str, body: Analysis):
+    info=fetch(key)
+    start,end=body.start,min(info['duration'],body.end)
+    if not .25<=end-start<=180.0001 or 0<body.bpm<40:
+        raise HTTPException(422,'Select 0.25–180 seconds. Set 40–240 BPM or use Auto.')
+    path=DATA/(info['asset']+'.wav')
+    # Detect the tempo from the mix: isolated guitar may have no drums.
+    _,raw=wavfile.read(path,mmap=True)
+    mono=raw[round(start*RATE):round(end*RATE)].mean(axis=1,dtype='f')/32768
+    x=resample_poly(mono,160,441)
+    bpm=body.bpm or engine.guess_bpm(x)
+    stem=None
+    if body.source=='guitar':
+        if info['stem'] and abs(info['start']-start)<.0001 and abs(info['end']-end)<.0001:
+            stem=info['stem']
+        else:
+            stem=separate(path,start,end)
+        rate,guitar=wavfile.read(DATA/(stem+'-guitar.wav'))
+        x=resample_poly(guitar.mean(axis=1,dtype='f')/32768,engine.SR,rate)
+    notes=[] if body.source=='blank' else engine.transcribe(x,bpm,body.low,body.home)
+    cells=math.ceil((end-start)*bpm/15-1e-6)
+    notes=[n for n in notes if n['t']<cells]
+    for n in notes:
+        n['d']=min(n['d'],cells-n['t'],64)
+    # An analysis always creates a sibling take. All takes share one source WAV.
+    del info['id'], info['version']
+    with db() as conn:
+        num=conn.execute("SELECT COUNT(*) FROM tabs WHERE json_extract(body,'$.asset')=?",
+                         (info['asset'],)).fetchone()[0]+1
+    name=info['name'].split(' · Take ')[0][:105]+f' · Take {num}'
+    info.update(name=name,bpm=bpm,notes=notes,start=start,end=end,stem=stem,source=body.source)
+    return save_new(info)
+
+
+def edited(key, body):
+    info=fetch(key)
+    if body.version!=info['version']:
+        raise HTTPException(409,'Another tab saved changes. Reload before editing.')
+    cursor=0
+    limit=math.ceil((info['end']-info['start'])*info['bpm']/15-1e-6)
+    for n in body.notes:
+        if n.t<cursor or n.t+n.d>limit:
+            raise HTTPException(422,'Notes overlap or extend past this take.')
+        cursor=n.t+n.d
+    info.update(notes=[n.model_dump() for n in body.notes],name=body.name)
+    return info
+
+
+@app.put('/api/takes/{key}')
+def update(key: str,body: Changes):
+    info=edited(key,body)
+    del info['id'],info['version']
+    with db() as conn:
+        result=conn.execute('UPDATE tabs SET body=?,version=version+1 WHERE id=? AND version=?',
+                            (json.dumps(info),key,body.version))
+        if not result.rowcount:
+            raise HTTPException(409,'Another tab saved changes. Reload first.')
+    return {'version':body.version+1}
+
+
+@app.post('/api/takes/{key}/render/{fmt}')
+def render(key: str, fmt: Literal['wav','pdf','mid','musicxml','json','html'], body: Changes):
+    # Export the open editor, including unsaved changes.
+    info=edited(key,body)
+    if fmt=='html':
+        return Response(portable.player(info,DATA/(info['asset']+'.wav')),media_type='text/html')
+    if fmt=='wav':
+        return Response(engine.guide(info),media_type='audio/wav')
+    if fmt=='json':
+        return {k:info[k] for k in ('name','start','end','bpm','notes')}
+    writer,mime=scores.FORMATS[fmt]
+    return Response(writer(info),media_type=mime)
+
+
+# Static files come last, so they cannot shadow the API routes.
+app.mount('/',StaticFiles(directory=ROOT/'static',html=True))

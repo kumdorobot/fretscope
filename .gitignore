@@ -1,0 +1,14 @@
+.venv/
+.stems/
+data/
+__pycache__/
+*.pyc
+.env
+.pytest_cache/
+# Keep imported songs, local databases and portable practice exports private.
+*.wav
+*.mp3
+*.flac
+*.sqlite*
+*.html
+!static/index.html
