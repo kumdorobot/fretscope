@@ -14,7 +14,9 @@ button:hover:not(:disabled),select:hover{border-color:#3fb99e}
 button:disabled{cursor:default;opacity:.45}
 button:focus-visible,select:focus-visible,input:focus-visible,svg:focus-visible{outline:3px solid #eb972e;outline-offset:1px}
 header button,header select,.dock button,.dock select,.dock input[type=number]{border-color:#476172;background:#1e3a4c;color:#fff}
-#takes{max-width:240px}
+.takeSwitch{display:flex;align-items:center;gap:8px;min-width:0;flex:0 1 518px;max-width:100%}
+#takes{flex:1;width:100%;text-overflow:ellipsis}
+#manage{white-space:nowrap}
 button.accent,button[aria-pressed=true],button.chosen{color:#0c302e;background:var(--mint);border-color:var(--mint)}
 .title{padding:18px 0 12px;gap:12px}
 #title{background:none;border:1px solid transparent;font-size:clamp(22px,3vw,31px);font-weight:720;letter-spacing:-.7px;flex:1;padding:0;min-width:205px;text-overflow:ellipsis}
@@ -65,6 +67,31 @@ dialog canvas{height:142px;border-radius:8px}
 #regionHint:empty{display:none}
 .fields{background:#edf4f4;padding:14px;border-radius:9px}
 .fields label{flex:1;min-width:122px}.fields input,.fields select{display:block;width:100%;margin-top:4px}
+#manager{width:790px;max-height:90dvh}
+#manager[open]{display:flex;flex-direction:column;gap:12px}
+#manager .fields label:first-child{flex:2}
+#manager .fields select{background:white}
+#clearTakes{border:none;color:var(--teal);font-size:13px;padding:3px 6px}
+#takeRows{overflow:auto;min-height:90px;overscroll-behavior:contain}
+.takeRow{display:flex;align-items:center;gap:8px;padding:13px 10px;border-top:1px solid var(--border)}
+.takeRow.current{background:#edf9f6}
+.takeRow strong,.takeRow small{display:block;overflow-wrap:anywhere}
+.takeRow small{color:#4a6570;margin-top:3px;font-size:13px}
+.takeRow div{flex:1;min-width:0}
+.takeRow button{color:var(--teal)}
+.takeRow.current button:disabled{opacity:1;border-color:transparent;background:transparent}
+.takeRow .deleteTake{border-color:transparent;background:transparent;color:#a13122}
+.takeRow .deleteTake:hover{background:#fff0ec;border-color:#f4b8aa}
+#takeStatus{margin:0;overflow-wrap:anywhere}#takeStatus:empty{display:none}
+@media(max-width:1150px){.takeSwitch{flex:1 1 320px}}
+@media(max-width:800px){.takeSwitch{order:1;flex-basis:100%}}
+@media(max-width:560px){
+  #manager{padding:14px}#manager .fields{padding:10px}
+  #manager .fields label:first-child{flex-basis:100%}
+  #manager .fields label{min-width:105px}
+  .takeRow{flex-wrap:wrap;padding:10px 6px;gap:5px}.takeRow div{flex-basis:100%}
+  .takeRow button{padding:6px 10px}
+}
 .detection{margin-top:10px}.detection input{vertical-align:middle}
 #modeInfo,#pitchInfo,#stemInfo{margin:6px 0}
 .dock #review{color:#ffe4aa;border-color:#c08b3d}
@@ -73,7 +100,7 @@ dialog canvas{height:142px;border-radius:8px}
 #drop{pointer-events:none}
 @media(max-width:900px){
 .wrap{padding-inline:11px}.system{grid-template-columns:1fr;padding:4px}
-#takes{max-width:178px}.brand{font-size:22px}.dock{padding:9px 10px 0}.tools span,#hint{display:none}
+.brand{font-size:22px}.dock{padding:9px 10px 0}.tools span,#hint{display:none}
 .dock button,.dock select,header button,header select{padding:6px 7px;font-size:12px}.dock .line{gap:6px}
 #title{flex-basis:70%}#meta{font-size:12px}#presets{display:none}
 }

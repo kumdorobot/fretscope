@@ -1,6 +1,8 @@
-# FretScope
+# ![FretScope — Learn the solo you keep rewinding.](docs/fretscope.svg)
 
-Turn a recording into editable guitar tab and practice it at your own pace. FretScope runs locally on Linux or Ubuntu under WSL. A synchronized fretboard shows the selected scale and the current finger position.
+**FretScope turns a recording into editable guitar tab.** Pick a passage, slow it down and follow each note on a live fretboard. Loop the tricky bars, compare your tab with the isolated guitar, then play along with the backing track.
+
+Runs locally on Linux or Ubuntu under WSL. Start with the included C minor study, or import an MP3, WAV or FLAC.
 
 ## Start here
 
@@ -113,6 +115,16 @@ For a custom Python environment containing torchcrepe, set `FRETSCOPE_PITCH_PYTH
 
 If the GPU runs out of memory, start with `FRETSCOPE_DEVICE=cpu bash start.sh`. See the [Demucs model and command reference](https://github.com/facebookresearch/demucs#separating-tracks).
 
+## Manage saved takes
+
+Takes stay on this computer until you delete them. Restarting FretScope or updating the code keeps your takes. Use the wide dropdown for quick switching or **Manage takes** to browse the full list.
+
+- Search by name and filter by recording, input or transcription mode. **Same recording** shows takes made from the same import, even after you rename them.
+- Sort by creation order, name or passage length. Sorting also changes the dropdown order. Search and filters apply inside the manager.
+- Choose **Open** to switch takes or **Delete** to permanently remove one after confirmation. If you delete the open take, FretScope opens another take of the same recording when available. The built-in study stays available.
+
+Deleting a take removes local audio copies only when no other take uses them. Your original recording and exported files stay untouched. Back up the data folder before deleting anything you might want to restore.
+
 ## Data and export
 
 - Local SQLite holds the project list, grid settings, waveform peaks and notes. Each imported song has a decoded stereo WAV. Analysis takes reuse it. Allow approximately 10 MiB per minute for the source WAV and additional space for stems.
@@ -127,8 +139,8 @@ If the GPU runs out of memory, start with `FRETSCOPE_DEVICE=cpu bash start.sh`. 
 | --- | --- |
 | static/index.html and style.css | Controls, waveform, editor and sticky transport |
 | static/neck.js | Scale suggestion, fret positions, technique markers and pop-out view |
-| static/app.js | chooseRegion, drawScore, selectCell, prepare and frame |
-| app.py | import_song, analyze, update and render |
+| static/app.js | showTakes, chooseRegion, drawScore, selectCell, prepare and frame |
+| app.py | import_song, analyze, update, delete_take and render |
 | engine.py | guess_bpm, grid_delay, track, combine_pitch, transcribe, positions, contour and guide |
 | neural_pitch.py | Optional PyTorch worker for frame pitch and periodicity |
 | portable.py | Self-contained practice page export |

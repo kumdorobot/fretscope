@@ -3,6 +3,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -83,9 +84,26 @@ def fetch(key):
     return dict(json.loads(row[0]), id=key, version=row[1])
 
 
-def save_new(info, key=None):
+def save_new(info, key=None, *, parent=None):
     key=key or uuid.uuid4().hex
     with db() as conn:
+        if parent is not None:
+            # Serialize only the final insert with deletion. A long analysis
+            # can finish after another browser tab removed its source take.
+            conn.execute('BEGIN IMMEDIATE')
+            if not conn.execute('SELECT 1 FROM tabs WHERE id=?',(parent,)).fetchone():
+                raise HTTPException(409,'The source take was deleted during analysis.')
+            # Counting rows alone would produce a second Take 4 after
+            # deleting Take 2. Include older takes with only a name suffix.
+            rows=conn.execute("""SELECT json_extract(body,'$.name'),json_extract(body,'$.number')
+                                 FROM tabs WHERE json_extract(body,'$.asset')=?""",
+                              (info['asset'],)).fetchall()
+            last=len(rows)
+            for name,number in rows:
+                match=re.search(r' · Take ([0-9]+)$',name)
+                last=max(last,number or 0,int(match[1]) if match else 0)
+            info['number']=last+1
+            info['name']=info['name'].split(' · Take ')[0][:105]+f' · Take {last+1}'
         conn.execute('INSERT OR IGNORE INTO tabs VALUES (?,?,0)',(key,json.dumps(info)))
     return fetch(key)
 
@@ -181,8 +199,53 @@ async def local_only(request: Request, call_next):
 @app.get('/api/takes')
 def takes():
     with db() as conn:
-        rows=conn.execute("SELECT id,json_extract(body,'$.name') FROM tabs ORDER BY rowid DESC")
-        return dict(items=[dict(id=k,name=n) for k,n in rows],demucs=bool(DEMUCS),neural=bool(PITCH_PYTHON))
+        # rowid gives old and new projects a consistent creation order.
+        # Leave the much larger waveforms and note arrays on the server.
+        conn.row_factory=sqlite3.Row
+        rows=conn.execute("""SELECT id,version,json_extract(body,'$.name') AS name,
+                             json_extract(body,'$.source') AS source,
+                             COALESCE(json_extract(body,'$.mode'),
+                               CASE WHEN json_extract(body,'$.detector') IS NOT NULL AND
+                                 json_extract(body,'$.source')!='blank' THEN 'original' END) AS mode,
+                             json_extract(body,'$.asset') AS asset,json_extract(body,'$.start') AS start,
+                             json_extract(body,'$.end') AS end,json_array_length(body,'$.notes') AS notes
+                             FROM tabs ORDER BY rowid DESC""")
+        return dict(items=[dict(row) for row in rows],demucs=bool(DEMUCS),neural=bool(PITCH_PYTHON))
+
+
+@app.delete('/api/takes/{key}')
+def delete_take(key: str, version: int):
+    if key=='demo':
+        raise HTTPException(409,'The built-in study stays available for practice.')
+    unused=[]
+    with db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        row=conn.execute('SELECT body,version FROM tabs WHERE id=?',(key,)).fetchone()
+        if not row:
+            raise HTTPException(404,'Take not found')
+        if row[1]!=version:
+            raise HTTPException(409,'This take changed in another tab. Reload before deleting.')
+        info=json.loads(row[0])
+        conn.execute('DELETE FROM tabs WHERE id=?',(key,))
+        # Mixes and stem pairs can have different sets of owners. Only
+        # remove files created by FretScope, never a user-supplied path.
+        for field,suffixes in [('asset',['.wav']),('stem',['-guitar.wav','-backing.wav'])]:
+            token=info.get(field)
+            if not token or not re.fullmatch('[0-9a-f]{32}',token):
+                continue
+            shared=conn.execute('SELECT 1 FROM tabs WHERE json_extract(body,?)=? LIMIT 1',
+                                ('$.'+field,token)).fetchone()
+            if not shared:
+                unused.extend(DATA/(token+suffix) for suffix in suffixes)
+    # Commit the database change before touching files. An interrupted
+    # cleanup can leave an unused WAV, but cannot break a surviving take.
+    pending=0
+    for path in unused:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pending+=1
+    return {'deleted':key,'cleanup_failed':pending}
 
 
 @app.post('/api/upload')
@@ -310,12 +373,15 @@ def analyze(key: str, body: Analysis):
         n['d']=min(n['d'],cells-n['t'],64)
     # An analysis always creates a sibling take. All takes share one source WAV.
     del info['id'], info['version']
-    with db() as conn:
-        num=conn.execute("SELECT COUNT(*) FROM tabs WHERE json_extract(body,'$.asset')=?",
-                         (info['asset'],)).fetchone()[0]+1
-    name=info['name'].split(' · Take ')[0][:105]+f' · Take {num}'
-    info.update(name=name,bpm=bpm,notes=notes,start=start,end=end,stem=stem,source=body.source)
-    return save_new(info)
+    new_stem=stem and stem!=info['stem']
+    info.update(bpm=bpm,notes=notes,start=start,end=end,stem=stem,source=body.source)
+    try:
+        return save_new(info,parent=key)
+    except HTTPException as exc:
+        if exc.status_code==409 and new_stem:
+            for part in ('guitar','backing'):
+                (DATA/(stem+'-'+part+'.wav')).unlink(missing_ok=True)
+        raise
 
 
 def edited(key, body):

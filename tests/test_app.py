@@ -202,6 +202,57 @@ class WorkflowTests(unittest.TestCase):
         icon=self.client.get('/favicon.ico').raise_for_status()
         self.assertTrue(icon.content.startswith(b'\x00\x00\x01\x00'))
 
+    def test_take_list_and_shared_audio_cleanup(self):
+        # An import shares the mix with two analyses. The two analyses
+        # also share a guitar/backing pair independently of the mix.
+        asset,stem='a'*32,'b'*32
+        mix=app.DATA/(asset+'.wav')
+        stems=[app.DATA/(stem+suffix) for suffix in ['-backing.wav','-guitar.wav']]
+        for path in [mix,*stems]:
+            path.write_bytes(b'audio')
+        info=dict(name='Test',asset=asset,stem=None,source='mix',notes=[],start=0,end=4)
+        original=app.save_new(info)
+        guitar=dict(info,stem=stem,source='guitar',detector='hybrid')
+        first=app.save_new(guitar,parent=original['id'])
+        second=app.save_new(dict(guitar,mode='playable'),parent=first['id'])
+        items=self.client.get('/api/takes').json()['items']
+        self.assertEqual([item['id'] for item in items[:3]],[second['id'],first['id'],original['id']])
+        self.assertEqual([item['mode'] for item in items[:3]],['playable','original',None])
+        self.assertEqual(items[0]['asset'],asset)
+        self.assertEqual(items[0]['notes'],0)
+        self.assertNotIn('peaks',items[0])
+        def delete(item):
+            return self.client.delete('/api/takes/'+item['id']+'?version=0')
+        self.assertEqual(delete(first).raise_for_status().json()['cleanup_failed'],0)
+        self.assertTrue(all(path.exists() for path in [mix,*stems]))
+        self.assertEqual(delete(first).status_code,404)
+        self.assertEqual(app.fetch(second['id']),second)
+        delete(second).raise_for_status()
+        self.assertTrue(mix.exists())
+        self.assertFalse(any(path.exists() for path in stems))
+        delete(original).raise_for_status()
+        self.assertFalse(mix.exists())
+        # A late analysis cannot reinsert a reference to deleted audio.
+        with self.assertRaises(app.HTTPException) as error:
+            app.save_new(info,parent=original['id'])
+        self.assertEqual(error.exception.status_code,409)
+
+    def test_delete_protection_and_numbering(self):
+        c=self.client
+        self.assertEqual(c.delete('/api/takes/demo?version=0').status_code,409)
+        info=dict(name='Etude',asset='c'*32,stem=None,source='mix',notes=[],start=0,end=4,bpm=120)
+        root=app.save_new(info)
+        middle=app.save_new(dict(info,name='Etude · Take 2'))
+        app.save_new(dict(info,name='Etude · Take 3'))
+        path='/api/takes/'+middle['id']
+        c.put(path,json=dict(name='New name',version=0,notes=[])).raise_for_status()
+        self.assertEqual(c.delete(path).status_code,422)
+        self.assertEqual(c.delete(path+'?version=0').status_code,409)
+        self.assertEqual(c.get(path).json()['name'],'New name')
+        c.delete(path+'?version=1').raise_for_status()
+        next_take=app.save_new(info,parent=root['id'])
+        self.assertEqual(next_take['name'],'Etude · Take 4')
+
     def test_take_lifecycle(self):
         c=self.client
         self.assertEqual(c.get('/').status_code,200)
@@ -230,6 +281,9 @@ class WorkflowTests(unittest.TestCase):
                 self.assertTrue(json.loads(raw)['notes'][1]['scale_corrected'])
             if fmt=='html':
                 self.assertIn(b'"scale_corrected":true',raw)
+                self.assertNotIn(b'id="manager"',raw)
+                self.assertNotIn(b'id="manage"',raw)
+                self.assertNotIn(b'function deleteTake',raw)
                 self.assertIn(b'href="data:image/x-icon;base64,',raw)
                 self.assertNotIn(b'href="/favicon.ico"',raw)
             if fmt=='mid':

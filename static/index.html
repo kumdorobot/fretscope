@@ -41,7 +41,10 @@ body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display
 <body>
 <header><div class="wrap top">
   <div class="brand"><svg width="38" height="32" viewBox="0 0 38 32" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="3"><path d="M3 12v8m6-14v20m6-23v26m6-19v12m6-16v20m6-13v6"/></svg> FretScope</div>
-  <select id="takes" aria-label="Saved takes"></select>
+  <div class="takeSwitch">
+    <select id="takes" aria-label="Saved takes"></select>
+    <button id="manage" aria-haspopup="dialog" aria-controls="manager">Manage takes</button>
+  </div>
   <button id="upload">＋ Import audio</button><input id="file" type="file" accept=".mp3,.wav,.flac" hidden>
   <button id="region">Select region</button>
   <button id="save" class="accent">Save</button>
@@ -114,6 +117,25 @@ body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display
   <footer><strong>Reading the tab</strong> &nbsp; Each column is a sixteenth. Small dots mark sustain. Amber underlines mark notes to check by ear. &nbsp; h hammer-on · p pull-off · / slide · b bend · r release · tr trill · ~ vibrato
   <p>Standard tuning, high e on top. Frets 0–21. A bend target above 21 indicates pitch only. Automatic takes estimate a single lead line. Check string choices and techniques by ear.</p></footer>
 </main>
+<dialog id="manager" aria-labelledby="managerTitle">
+  <div class="line"><h2 id="managerTitle">Saved takes</h2><button id="doneTakes">Done</button></div>
+  <div class="fields">
+    <label>Search<input id="takeSearch" type="search" placeholder="Song or take name" autofocus></label>
+    <label>Filter<select id="takeFilter">
+      <option value="all">All takes</option><option value="song">Same recording</option>
+      <optgroup label="Input"><option value="guitar">Demucs guitar</option><option value="mix">Original mix</option><option value="blank">Manual tab</option></optgroup>
+      <optgroup label="Mode"><option value="playable">Playable</option><option value="original">Original</option></optgroup>
+    </select></label>
+    <label>Sort<select id="takeSort">
+      <option value="new">Newest first</option><option value="old">Oldest first</option>
+      <option value="az">Name A–Z</option><option value="za">Name Z–A</option>
+      <option value="short">Shortest first</option><option value="long">Longest first</option>
+    </select></label>
+  </div>
+  <div class="line"><span id="matchCount" role="status"></span><button id="clearTakes">Clear filters</button></div>
+  <div id="takeRows" aria-label="Matching takes" role="list"></div>
+  <p id="takeStatus" role="status"></p>
+</dialog>
 <dialog id="selection">
   <form id="analysis">
     <div class="line"><h2>Choose a passage</h2><button type="button" id="close" aria-label="Close">✕</button></div>

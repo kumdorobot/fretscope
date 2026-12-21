@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="224" viewBox="0 0 1080 224" role="img" aria-labelledby="name desc">
+  <title id="name">FretScope</title>
+  <desc id="desc">Learn the solo you keep rewinding. A playhead follows the opening bar of the C minor study.</desc>
+  <defs>
+    <linearGradient id="back" x2="1" y2=".25">
+      <stop stop-color="#0d2330"/><stop offset="1" stop-color="#163f47"/>
+    </linearGradient>
+    <linearGradient id="strings">
+      <stop stop-color="#74dcce" stop-opacity="0"/>
+      <stop offset=".22" stop-color="#74dcce" stop-opacity=".48"/>
+      <stop offset="1" stop-color="#74dcce" stop-opacity=".29"/>
+    </linearGradient>
+  </defs>
+  <rect width="1080" height="224" rx="18" fill="url(#back)"/>
+  <path d="M50 87v14m11-27v40m11-51v62m11-48v34m11-41v48m11-34v20" stroke="#83ead1" stroke-width="6" stroke-linecap="round"/>
+  <g font-family="system-ui, sans-serif">
+    <text x="124" y="116" font-size="68" font-weight="800" fill="white" letter-spacing="-3">Fret<tspan fill="#83ead1">Scope</tspan></text>
+    <text x="48" y="167" font-size="24" font-weight="500" fill="#d2e8ec">Learn the solo you keep rewinding.</text>
+  </g>
+  <!-- Eight eighth notes, starting on the B string at fret 13. -->
+  <path d="M486 52H1080M486 76H1080M486 100H1080M486 124H1080M486 148H1080M486 172H1080" stroke="url(#strings)" stroke-width="1.6"/>
+  <path d="M570 52v120m464-120v120" stroke="#90e5cd" opacity=".48" stroke-width="2"/>
+  <path d="M802 27v170" stroke="#ff885e" stroke-width="3"/>
+  <path d="M793 20h18l-9 12zM793 204h18l-9-12z" fill="#ff885e"/>
+  <rect x="813" y="36" width="36" height="32" rx="6" fill="#83ead1"/>
+  <g font-family="monospace" font-size="21" font-weight="bold" text-anchor="middle" fill="#ebfffb" stroke="#143843" stroke-width="7" paint-order="stroke">
+    <text x="599" y="83">13</text><text x="657" y="59">10</text>
+    <text x="715" y="59">11</text><text x="773" y="59">13</text>
+    <text x="831" y="59" stroke="none" fill="#102735">15</text>
+    <text x="889" y="59">13</text><text x="947" y="59">11</text><text x="1005" y="59">10</text>
+  </g>
+</svg>

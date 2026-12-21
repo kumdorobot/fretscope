@@ -38,11 +38,107 @@ function mark(d){
   $('save').disabled=!d;
   $('undo').disabled=!past.length;$('redo').disabled=!future.length;
 }
+// Keep the server's creation order intact. Searching only narrows the
+// manager, so the open take is always reachable in the header.
+let savedTakes=[];
+function sortedTakes(){
+  const items=savedTakes.slice(), order=$('takeSort').value;
+  if(order==='old')return items.reverse();
+  if(order==='az'||order==='za'){
+    const names=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
+    items.sort((a,b)=>names.compare(a.name,b.name)*(order==='az'?1:-1));
+  }
+  if(order==='short'||order==='long')
+    items.sort((a,b)=>((a.end-a.start)-(b.end-b.start))*(order==='short'?1:-1));
+  return items;
+}
+function fillSelector(){
+  $('takes').replaceChildren(...sortedTakes().map(item=>new Option(item.name,item.id)));
+  if(take)$('takes').value=take.id;
+}
 async function list(){
   const data=await api('/api/takes');
-  $('takes').replaceChildren(...data.items.map(item=>new Option(item.name,item.id)));
+  savedTakes=data.items;
   hasDemucs=data.demucs;hasNeural=data.neural;
-  if(take)$('takes').value=take.id;
+  fillSelector();
+}
+function matchingTakes(){
+  const query=$('takeSearch').value.trim().toLowerCase(), filter=$('takeFilter').value;
+  return sortedTakes().filter(item=>item.name.toLowerCase().includes(query)&&
+    (filter==='all'||filter===item.source||filter===item.mode||
+      (filter==='song'&&item.asset===take.asset)));
+}
+function showTakes(){
+  const items=matchingTakes(), rows=$('takeRows');
+  $('matchCount').textContent=items.length+' of '+savedTakes.length+(savedTakes.length===1?' take':' takes');
+  rows.replaceChildren();
+  if(!items.length)rows.textContent='No matches. Try another name or clear the filters.';
+  for(const item of items){
+    const current=take.id===item.id;
+    const row=document.createElement('div'), details=document.createElement('div');
+    row.className=current?'takeRow current':'takeRow';row.setAttribute('role','listitem');
+    // Names are editable and may come straight from a filename.
+    const name=document.createElement('strong'), meta=document.createElement('small');
+    name.textContent=item.name;
+    const source={mix:'Original mix',guitar:'Demucs guitar',blank:'Manual tab'}[item.source];
+    const mode={playable:'Playable',original:'Original'}[item.mode];
+    meta.textContent=[item.id==='demo'?'Built-in study':source,mode,
+      stamp(item.start)+' – '+stamp(item.end),item.notes+(item.notes===1?' note':' notes')].filter(Boolean).join(' · ');
+    details.append(name,meta);row.append(details);
+    const open=document.createElement('button');
+    open.textContent=current?'Current':'Open';open.disabled=current;
+    open.setAttribute('aria-label',(current?'Current take ':'Open ')+item.name);
+    open.onclick=()=>{
+      if(!askLeave())return;
+      $('manager').close();
+      task('Opening take…',async()=>openTake(await api('/api/takes/'+item.id)));
+    };
+    row.append(open);
+    if(item.id!=='demo'){
+      const remove=document.createElement('button');
+      remove.className='deleteTake';remove.textContent='Delete';
+      remove.setAttribute('aria-label','Delete '+item.name);
+      remove.onclick=()=>deleteTake(item);row.append(remove);
+    }
+    rows.append(row);
+  }
+}
+$('manage').onclick=()=>task('Loading takes…',async()=>{
+  stop();await list();$('takeStatus').textContent='';
+  showTakes();$('manager').showModal();
+});
+$('doneTakes').onclick=()=>$('manager').close();
+$('takeSearch').oninput=$('takeFilter').onchange=showTakes;
+$('takeSort').onchange=()=>{fillSelector();showTakes();};
+$('clearTakes').onclick=()=>{
+  $('takeSearch').value='';$('takeFilter').value='all';showTakes();$('takeSearch').focus();
+};
+async function deleteTake(item){
+  const current=item.id===take.id;
+  const message='Delete “'+item.name+'” ('+stamp(item.start)+' – '+stamp(item.end)+') permanently?'+
+    (current&&dirty?' Unsaved edits will also be lost.':'')+
+    '\n\nUnused local audio copies will be removed. Your original file stays untouched.';
+  if(!confirm(message))return;
+  const dialog=$('manager'), status=$('takeStatus');
+  dialog.oncancel=e=>e.preventDefault();
+  $('takeRows').inert=true;$('doneTakes').disabled=true;
+  status.textContent='Deleting…';
+  try{
+    const version=current?take.version:item.version;
+    const result=await api('/api/takes/'+item.id+'?version='+version,{method:'DELETE'});
+    await list();
+    if(current){
+      // Prefer another take of the same recording, then the newest entry.
+      const next=savedTakes.find(p=>p.asset===item.asset)||savedTakes[0];
+      await openTake(await api('/api/takes/'+next.id));
+    }
+    showTakes();
+    status.textContent=result.cleanup_failed?'Take deleted. Some unused audio files could not be removed.':
+      'Deleted “'+item.name+'”.';
+  }catch(e){status.textContent=e.message;}
+  finally{
+    dialog.oncancel=null;$('takeRows').inert=false;$('doneTakes').disabled=false;
+  }
 }
 async function openTake(p){
   stop();take=p;past=[];future=[];editing=false;selection=-1;looping=false;
@@ -151,11 +247,11 @@ function upload(file){
 }
 $('upload').onclick=()=>$('file').click();
 $('file').onchange=e=>{upload(e.target.files[0]);e.target.value='';};
-window.ondragover=e=>{e.preventDefault();if(!$('selection').open)$('drop').hidden=false;};
+window.ondragover=e=>{e.preventDefault();if(!$('selection').open&&!$('manager').open)$('drop').hidden=false;};
 window.ondragleave=e=>{if(!e.relatedTarget)$('drop').hidden=true;};
 window.ondrop=e=>{
   e.preventDefault();$('drop').hidden=true;
-  if(!$('selection').open&&$('busy').hidden)upload(e.dataTransfer.files[0]);
+  if(!$('selection').open&&!$('manager').open&&$('busy').hidden)upload(e.dataTransfer.files[0]);
 };
 // Keep the last valid selection on the waveform while a time is half typed.
 // All times in this dialog are absolute positions in the original recording.
@@ -638,7 +734,7 @@ $('audio').onchange=()=>{
   if(resume)play();
 };
 document.addEventListener('keydown',e=>{
-  if(e.code==='Space'&&!$('selection').open&&$('busy').hidden&&!/INPUT|SELECT|BUTTON/.test(e.target.tagName)){
+  if(e.code==='Space'&&!$('selection').open&&!$('manager')?.open&&$('busy').hidden&&!/INPUT|SELECT|BUTTON/.test(e.target.tagName)){
     e.preventDefault();$('play').click();
   }
 });

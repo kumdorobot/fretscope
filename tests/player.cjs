@@ -50,6 +50,26 @@ vm.runInContext(fs.readFileSync('static/app.js','utf8'),ctx);
 setImmediate(async()=>{
   await vm.runInContext(`(async()=>{
     assert.equal(bars(),8);
+    const savedList=savedTakes;
+    savedTakes=[
+      {id:'one',name:'Jam · Take 10',source:'guitar',asset:'a',mode:'playable',start:3,end:9},
+      {id:'two',name:'Jam · Take 2',source:'mix',asset:'a',mode:'original',start:0,end:12},
+      {id:'three',name:'Etude',source:'blank',asset:'b',start:0,end:3}
+    ];
+    take.asset='a';
+    $('takeFilter').value='all';
+    const ids=()=>matchingTakes().map(item=>item.id).join(',');
+    for(const [order,expected] of Object.entries({
+      az:'three,two,one',za:'one,two,three',old:'three,two,one',
+      short:'three,one,two',long:'two,one,three',new:'one,two,three'})){
+      $('takeSort').value=order;assert.equal(ids(),expected);
+    }
+    $('takeFilter').value='song';assert.equal(ids(),'one,two');
+    $('takeSearch').value=' JAM ';$('takeFilter').value='guitar';assert.equal(ids(),'one');
+    $('takeFilter').value='original';assert.equal(ids(),'two');
+    $('takeFilter').value='blank';assert.equal(ids(),'');
+    $('takeSearch').value='';$('takeFilter').value='all';savedTakes=savedList;
+    console.log('Passed take sorting, search and filters.');
     // Simulate a five-minute recording on a 600px waveform, offset by 10px.
     take.duration=300;
     $('region').onclick();
