@@ -13,7 +13,8 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 import app
-from engine import SR, combine_pitch, grid_delay, guide, hz, pitch, positions, transcribe
+from engine import (SR, combine_pitch, grid_delay, guide, hz, pitch, pitch_ramp,
+                    playable_phrase, positions, transcribe)
 
 
 class SignalTests(unittest.TestCase):
@@ -43,6 +44,69 @@ class SignalTests(unittest.TestCase):
 
     def test_silence(self):
         self.assertEqual(transcribe(np.zeros(SR), 120), [])
+
+    def test_noise_alone_is_not_a_lead(self):
+        hiss = np.random.default_rng(32).standard_normal(3*SR)
+        self.assertEqual(transcribe(hiss,120),[])
+
+    def test_overtone_vs_real_octave_jump(self):
+        # Same loud high C in both clips. Only the first keeps the low C.
+        t = np.arange(SR)/SR
+        high = (t>=.375) & (t<.5)
+        low_c, high_c = (np.sin(2*np.pi*hz(m)*t) for m in (72,84))
+        distorted = .25*low_c + np.where(high,1.,.05)*high_c
+        self.assertIn(84, [pitch(n) for n in transcribe(distorted,120,mode='original')])
+        self.assertEqual({pitch(n) for n in transcribe(distorted,120)}, {72})
+        jump = np.where(high,high_c,low_c)
+        self.assertEqual([pitch(n) for n in transcribe(jump,120)], [72,84,72])
+
+    def test_high_bend_requires_a_rise(self):
+        t = np.arange(SR)/SR
+        high = np.sin(2*np.pi*hz(87)*t)
+        self.assertEqual(transcribe(high,120), [])
+        self.assertEqual(transcribe(high,120,mode='original')[0]['fx'],'bend')
+        # Integrate the frequency to keep the waveform continuous as the
+        # pitch crosses the last fret. Playable must still allow this bend.
+        midi = np.interp(t,[0,.45,.55,1],[85,85,87,87])
+        bent = np.sin(2*np.pi*np.cumsum(hz(midi))/SR)
+        n = transcribe(bent,120)[0]
+        self.assertEqual((n['s'],n['f'],n['fx'],n['amount']),(0,21,'bend',2))
+        self.assertFalse(pitch_ramp(np.array([74.,74.1,74.11,74.14,74.9,75.]),74,75))
+        self.assertTrue(pitch_ramp(np.array([75.,74.75,74.5,74.25,74.]),75,74))
+
+    def test_playable_uses_neural_evidence_in_context(self):
+        upper = np.full(150,72.)
+        upper[65:75] = 84.
+        lower = (np.full(150,hz(72)), np.ones(150))
+        normal,_ = combine_pitch(upper,lower,52)
+        playable,_ = combine_pitch(upper,lower,52,playable=True)
+        self.assertEqual(normal[70],84.)
+        self.assertEqual(playable[70],72.)
+        # A sustained high part should not be lowered just because it is high.
+        np.testing.assert_allclose(combine_pitch(upper,None,52,playable=True)[0],upper)
+
+    def test_playable_trill_requires_extra_oscillation(self):
+        events = [dict(m=72+2*(t%2),t=t,d=1,fx='pick',amount=2) for t in range(5)]
+        slow = np.repeat([72,74,72,74,72],10)
+        fast = np.repeat([72,74,72,74,72,74,72],7)
+        def phrase(trace):
+            return playable_phrase(events,trace,np.zeros(50),np.ones(50),1,.1)
+        self.assertEqual(phrase(slow),events)
+        self.assertEqual(phrase(fast),[dict(events[0],fx='trill',d=5)])
+        # A preferred position at the top of the neck must still leave room.
+        n = positions(phrase(fast),home=21,playable=True)[0]
+        self.assertEqual((n['fx'],pitch(n)),('trill',72))
+        self.assertLessEqual(n['f']+n['amount'],21)
+
+    def test_lonely_cell_in_unstable_phrase(self):
+        event = dict(m=75,t=2,d=1,fx='pick',amount=2)
+        attacks = np.zeros(50)
+        def phrase(rate):
+            return playable_phrase([event],np.full(50,75),np.full(50,rate),attacks,1,.1)
+        self.assertEqual(phrase(.2),[])
+        self.assertEqual(phrase(0),[event])
+        attacks[20] = 2
+        self.assertEqual(phrase(.2),[event])
 
     def test_frets_match_known_fundamentals(self):
         # Use tones absent from the demo so this also tests a new melody.
@@ -113,6 +177,8 @@ class WorkflowTests(unittest.TestCase):
         for fmt,head in [('pdf',b'%PDF'),('mid',b'MThd'),('wav',b'RIFF'),('musicxml',b'<?xml'),('json',b'{'),('html',b'<!doctype html>')]:
             raw=c.post(path+'/render/'+fmt,json=change).raise_for_status().content
             self.assertTrue(raw.startswith(head))
+            if fmt=='json':
+                self.assertEqual(json.loads(raw)['mode'],'playable')
             if fmt=='html':
                 self.assertIn(b'href="data:image/x-icon;base64,',raw)
                 self.assertNotIn(b'href="/favicon.ico"',raw)
@@ -164,6 +230,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual((new['start'],new['end'],new['alignment_ms']),(.049,5,49))
         self.assertEqual(exact['start'],0)
         self.assertEqual(new['detector'],'spectral')
+        self.assertEqual(new['mode'],'playable')
+        original=self.client.post(url,json=dict(data,mode='original')).raise_for_status().json()
+        self.assertEqual(original['mode'],'original')
+        self.assertEqual(self.client.get('/api/takes/'+new['id']).json()['mode'],'playable')
+        self.assertEqual(self.client.post(url,json=dict(data,mode='invalid')).status_code,422)
+        blank=self.client.post(url,json=dict(data,source='blank')).raise_for_status().json()
+        self.assertIsNone(blank['mode'])
+        self.assertEqual(blank['notes'],[])
         self.assertTrue(all(0<=n['confidence']<=1 for n in new['notes']))
         with patch.object(app,'PITCH_PYTHON',None):
             response=self.client.post(url,json=dict(data,detector='hybrid'))
@@ -211,6 +285,7 @@ for stem in ('guitar','no_guitar'):
         body=dict(name='Guitar',version=0,notes=p['notes'])
         html=self.client.post(url+'/render/html',json=body).raise_for_status().content
         self.assertIn(b'id="guitarFile"',html)
+        self.assertIn(b'"mode":"playable"',html)
         self.assertNotIn(p['stem'].encode(),html)
         for track in ('guitar','backing'):
             r=self.client.get('/api/takes/'+p['id']+'/audio/'+track)

@@ -24,7 +24,7 @@ def player(info, source, guitar=None):
     data={k:info[k] for k in ('name','notes','bpm','peaks','duration','start','end')}
     # The isolated WAV already starts at the passage. Never include local
     # paths, asset IDs, or the rest of the recording in an offline export.
-    data.update({k:info.get(k) for k in ('source','detector','device','alignment_ms','fallback')})
+    data.update({k:info.get(k) for k in ('source','detector','mode','device','alignment_ms','fallback')})
     data.update(id='portable',version=0,stem=None)
     stem_audio=''
     if guitar is not None:

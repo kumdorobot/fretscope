@@ -64,6 +64,17 @@ The adjusted start is bar 1, beat 1. Leave the BPM field empty to estimate tempo
 
 Use **E3** for a typical lead and **C4** to reduce interference from bass and low chords. Use **E2** to include the whole standard-tuned neck. Preferred fret is a suggestion for the fingering algorithm. Use **Empty tab** for manual transcription. Import accepts up to 15 minutes and 350 MiB per file. A take spans up to three minutes. For longer solos, select multiple passages.
 
+### Choose a transcription mode
+
+Under **Select region**, choose **Mode** independently of **Input** and **Pitch**. Both modes work with Spectral and Hybrid. No extra installation is needed.
+
+- **Playable** is the default for new takes. It checks for a lower note under a loud overtone, reduces string skips during fast runs and looks for rapid alternation before suggesting a trill. It can leave gaps where the lead disappears into the backing. Quiet or unusual notes can be missed.
+- **Original** runs the earlier transcription algorithm for comparison. It keeps more uncertain pitches and suggests bends for pitches above the 21st fret.
+
+In Playable mode, a bend needs a rising pitch trace. A steady high E♭ on its own won’t produce a `21b23` marking. If a bend starts before the clip or the movement is obscured, you can add it by hand. A slide can also look like a bend, so check suggested techniques against the recording.
+
+To compare modes, open a saved take, choose **Select region**, keep the same boundaries, tempo, preferred fret and pitch settings, and uncheck **Align to attacks**. Change **Mode** and choose **Create take**. The new take shows its mode next to the pitch detector. Your existing takes and edits stay intact.
+
 The detector estimates a single lead note at a time over a fixed 4/4 sixteenth-note grid. It cannot reliably resolve chords, triplets, tempo changes, or overlapping voices. Bends, vibrato, slides and legato are suggestions. Sustain dots indicate where an attack continues. When a likely bend is split into two attacks, delete the target attack, extend the first note and set its bend amount. The location of a fretted note on a recording is inherently ambiguous.
 
 ## Local pitch detection and guitar separation
@@ -123,7 +134,7 @@ If the GPU runs out of memory, start with `FRETSCOPE_DEVICE=cpu bash start.sh`. 
 
 For example, a note with `t=16, d=4, s=0, f=13, fx="bend", amount=2` begins at bar 2, lasts a quarter note and bends the high e from F to G. The start in song seconds is `take.start + t * 15 / take.bpm`. Both the synthesis engine and the playback line use that relationship.
 
-The detector computes short Fourier transforms at 10 ms intervals, ranks pitch candidates by harmonic strength, groups observations into rhythmic cells, then uses dynamic programming to choose string and fret combinations across the phrase. To experiment, change the harmonic weights in track or the movement costs in positions. Run a fresh analysis to compare it with your previous take.
+The detector computes short Fourier transforms at 10 ms intervals, ranks pitch candidates by harmonic strength, groups observations into rhythmic cells, then uses dynamic programming to choose string and fret combinations across the phrase. In `engine.py`, see `track` and `combine_pitch` for octave checks, `pitch_ramp` for bends and releases, `playable_phrase` for gaps and trills, and `positions` for fingering costs. Run a fresh analysis to compare it with your previous take.
 
 ## Developer checks
 

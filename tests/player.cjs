@@ -53,6 +53,12 @@ setImmediate(async()=>{
     // Simulate a five-minute recording on a 600px waveform, offset by 10px.
     take.duration=300;
     $('region').onclick();
+    assert.equal($('mode').value,'playable');
+    assert.match($('modeInfo').textContent,/overtones/);
+    $('source').value='blank';$('source').onchange();
+    assert.equal($('mode').disabled,true);
+    $('source').value='mix';$('source').onchange();
+    assert.equal($('mode').disabled,false);
     const start=$('start'),end=$('end'),run=$('run');
     const savedNotes=take.notes, savedEnd=take.end;
     take.end=60;take.notes=[];
@@ -119,6 +125,8 @@ setImmediate(async()=>{
     preview.currentTime=149.25;frame();assert(preview.paused);
     start.value='2:01';end.value='2:29';end.oninput();
     const originalApi=api;
+    $('mode').value='original';$('mode').onchange();
+    assert.match($('modeInfo').textContent,/above fret 21/);
     let submitted;
     api=async(path,options)=>{
       if(path.endsWith('/analyze'))submitted=JSON.parse(options.body);
@@ -127,8 +135,15 @@ setImmediate(async()=>{
     await $('analysis').onsubmit({preventDefault(){}});
     api=originalApi;
     assert.equal(submitted.detector,'auto');assert.equal(submitted.align,true);
+    assert.equal(submitted.mode,'original');
     assert.equal(submitted.start,121);assert.equal(submitted.end,149);
     assert.equal($('selection').open,false);
+    $('region').onclick();assert.equal($('mode').value,'playable');$('selection').close();
+    take.detector='spectral';take.mode='playable';
+    assert.match(analysisLabel(),/Playable · Spectral/);
+    delete take.mode;
+    assert.match(analysisLabel(),/Original · Spectral/);
+    delete take.detector;
     console.log('Passed region, handle, keyboard, time entry, preview and submission tests.');
     $('neckToggle').onclick();
     assert.equal($('neckPanel').hidden,false);

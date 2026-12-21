@@ -66,7 +66,7 @@ dialog canvas{height:142px;border-radius:8px}
 .fields{background:#edf4f4;padding:14px;border-radius:9px}
 .fields label{flex:1;min-width:122px}.fields input,.fields select{display:block;width:100%;margin-top:4px}
 .detection{margin-top:10px}.detection input{vertical-align:middle}
-#pitchInfo,#stemInfo{margin:6px 0}
+#modeInfo,#pitchInfo,#stemInfo{margin:6px 0}
 .dock #review{color:#ffe4aa;border-color:#c08b3d}
 #error{color:#ac331f;font-weight:650;margin-bottom:0}
 #drop,#busy{inset:0;z-index:7;position:fixed;background:#0b2637ed;display:grid;place-items:center;color:#89edd5;font-size:21px;font-weight:700}

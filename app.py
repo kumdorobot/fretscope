@@ -58,6 +58,7 @@ class Analysis(BaseModel):
     home: int = Field(ge=0, le=engine.MAX_FRET)
     source: Literal['mix','guitar','blank'] = 'mix'
     detector: Literal['auto','spectral','hybrid'] = 'auto'
+    mode: Literal['playable','original'] = 'playable'
     align: bool = True
 
 
@@ -297,7 +298,9 @@ def analyze(key: str, body: Analysis):
                     raise
                 raise HTTPException(422,'Failed to read CREPE results.') from exc
             fallback=True
-    notes=[] if body.source=='blank' else engine.transcribe(x,bpm,body.low,body.home,neural)
+    notes=[] if body.source=='blank' else engine.transcribe(
+        x,bpm,body.low,body.home,neural,mode=body.mode)
+    info['mode'] = None if body.source=='blank' else body.mode
     info.update(alignment_ms=round(delay*1000), device=device, fallback=fallback,
                 detector='hybrid' if neural else 'spectral', low=body.low, home=body.home)
     cells=math.ceil((end-start)*bpm/15-1e-6)
@@ -352,7 +355,7 @@ def render(key: str, fmt: Literal['wav','pdf','mid','musicxml','json','html'], b
     if fmt=='wav':
         return Response(engine.guide(info),media_type='audio/wav')
     if fmt=='json':
-        return {k:info[k] for k in ('name','start','end','bpm','notes')}
+        return {k:info[k] for k in ('name','start','end','bpm','notes','mode') if k in info}
     writer,mime=scores.FORMATS[fmt]
     return Response(writer(info),media_type=mime)
 

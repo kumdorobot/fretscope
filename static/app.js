@@ -65,7 +65,9 @@ async function openTake(p){
   mark(false);toggleEdit(false);drawScore();speed(+$('rate').value);seek(0);warn('');
   if(take.fallback)warn('CREPE failed. Spectral detection was used instead. Select Hybrid to see the error.');
   if(take.refingered)warn('This older take has been adapted for 21 frets. Check high bends before saving. The saved take is unchanged.');
-  if(!take.notes.length)warn('No notes yet. Select a region to analyze, or add notes in Edit mode.');
+  if(!take.notes.length)warn(take.mode==='playable'?
+    'No clear lead notes found. Try Original mode, adjust the lowest pitch or add notes in Edit mode.':
+    'No notes yet. Select a region to analyze, or add notes in Edit mode.');
   window.scrollTo(0,0);
 }
 $('takes').onchange=()=>{
@@ -222,6 +224,7 @@ function chooseRegion(){
   $('source').value=take.stem?'guitar':'mix';
   $('align').checked=!take.alignment_ms;
   $('detector').value='auto';
+  $('mode').value='playable';
   $('detector').options[2].disabled=!hasNeural;
   if(take.low!=null)$('low').value=String(take.low);
   if(take.home!=null)$('home').value=take.home;
@@ -233,7 +236,10 @@ function chooseRegion(){
 }
 function detectorHint(){
   const mode=$('source').value, detector=$('detector').value;
-  $('align').disabled=$('detector').disabled=mode==='blank';
+  $('mode').disabled=$('align').disabled=$('detector').disabled=mode==='blank';
+  $('modeInfo').textContent=mode==='blank'?'':$('mode').value==='playable'?
+    'Playable filters likely overtones, leaves gaps for unclear notes and checks for a pitch rise before marking a bend.':
+    'Original keeps more pitch changes and suggests bends for notes above fret 21.';
   const hybrid=detector==='hybrid'||(detector==='auto'&&hasNeural&&mode==='guitar');
   $('pitchInfo').textContent=mode==='blank'?'':hybrid?
     'Hybrid combines local CREPE and harmonic tracking. CUDA is used when available.':
@@ -241,6 +247,7 @@ function detectorHint(){
     'Spectral tracking on CPU. To add CREPE, run bash setup-stems.sh once and restart.';
 }
 $('detector').onchange=detectorHint;
+$('mode').onchange=detectorHint;
 $('source').onchange=()=>{
   detectorHint();
   const mode=$('source').value;
@@ -343,7 +350,8 @@ $('analysis').onsubmit=async e=>{
   data.source=$('source').value;
   data.align=$('align').checked;
   data.detector=$('detector').value;
-  const controls=['start','end','previewEnd','preview','run','close','source','bpm','low','home','detector','align'];
+  data.mode=$('mode').value;
+  const controls=['start','end','previewEnd','preview','run','close','source','bpm','low','home','mode','detector','align'];
   for(const id of controls)$(id).disabled=true;
   $('selection').oncancel=e=>e.preventDefault();
   $('error').textContent=data.source==='guitar'?'Separating guitar and analyzing…':'Building your take…';
@@ -367,7 +375,8 @@ const text=(x,y,v,size=12,color='#456272',weight=600,anchor='middle')=>
 function analysisLabel(){
   if(!take.detector||take.source==='blank')return '';
   const mode=take.detector==='hybrid'?'CREPE + spectral ('+take.device+')':'Spectral';
-  return ' · '+mode+(take.alignment_ms?' · Start +'+take.alignment_ms+' ms':'');
+  const style=take.mode==='playable'?'Playable':'Original';
+  return ' · '+style+' · '+mode+(take.alignment_ms?' · Start +'+take.alignment_ms+' ms':'');
 }
 const uncertain=n=>n.confidence!=null&&n.confidence<.65;
 function noteLabel(n){

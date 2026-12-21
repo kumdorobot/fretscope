@@ -139,9 +139,11 @@ body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display
       <label>Input<select id="source"><option value="mix">Original mix</option><option value="guitar">Demucs guitar</option><option value="blank">Empty tab</option></select></label>
     </div>
     <div class="line detection">
+      <label>Mode <select id="mode" aria-describedby="modeInfo"><option value="playable">Playable</option><option value="original">Original</option></select></label>
       <label>Pitch <select id="detector"><option value="auto">Auto</option><option value="spectral">Spectral</option><option value="hybrid">Hybrid · CREPE</option></select></label>
       <label><input id="align" type="checkbox" checked> Align to attacks <span>(can trim less than a sixteenth from Start)</span></label>
     </div>
+    <p id="modeInfo"></p>
     <p id="pitchInfo"></p>
     <p id="stemInfo"></p>
     <div class="line"><span>Creates a new take. Your saved tab stays intact.</span><button class="accent" id="run">Create take</button></div>

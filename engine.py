@@ -65,7 +65,7 @@ def fit_neck(n):
     return dict(n, s=0, f=MAX_FRET, fx='bend', amount=midi-TOP_NOTE)
 
 
-def positions(events, home=10):
+def positions(events, home=10, *, playable=False):
     """Dynamic programming keeps a locally easy note from causing a huge jump.
 
     Each row lists all ways to play a pitch. For each position keep the cheapest
@@ -75,17 +75,21 @@ def positions(events, home=10):
         return []
     paths = []
     previous = []
-    for ev in events:
+    for i, ev in enumerate(events):
         choices = []
+        extra = ev['amount'] if ev['fx']=='trill' else 0
+        # A rest or a long note gives the hand time to change position.
+        fast = playable and i > 0 and ev['t']-events[i-1]['t'] == 1
         for string, base in enumerate(TUNING):
             fret = min(ev['m'], TOP_NOTE) - base
-            if not 0 <= fret <= MAX_FRET:
+            if not 0 <= fret <= MAX_FRET-extra:
                 continue
             cost = .21*abs(fret-home) + .6*max(0, fret-19)
             if previous:
                 # Prefer neighbouring strings and shifts of at most three frets.
                 movement, parent = min(
                     (price + .35*abs(s-string) + .19*abs(f-fret)
+                     + (max(0, abs(s-string)-1) if fast else 0)
                      + 1.1*max(0, abs(f-fret)-3), j)
                     for j, (s, f, price, _) in enumerate(previous))
                 cost += movement
@@ -138,12 +142,13 @@ def grid_delay(samples, bpm):
     return round(float(shift % step), 3)
 
 
-def track(samples, low):
+def track(samples, low, playable=False):
     """Measure harmonic support every 10 ms, in chunks to bound memory use."""
     # Quarter-semitone spacing lets us see vibrato and moving pitches.
     grid = np.arange(low, 88.01, .25)
     freq = hz(grid)
     curves, strengths, attacks = [], [], []
+    octave_evidence = []
     for spec, flux in spectra(samples):
         attacks.extend(flux)
         # A large peak alone may be an overtone. Check multiples of each
@@ -157,12 +162,35 @@ def track(samples, low):
         score *= np.minimum(1, (freq/320)**.42)
         score = ndimage.gaussian_filter1d(score, 1, axis=0)
         best = np.argmax(score, axis=1)
+        strength = score.max(axis=1)
+        if playable:
+            # Even hiss has a "best" pitch. When energy is spread almost
+            # uniformly across the band, withhold this frame's vote. The
+            # ratio of geometric to arithmetic mean measures spectral flatness.
+            band = spec[:,20:1000] + 1e-8  # about 80 Hz to 3.9 kHz
+            flatness = np.exp(np.log(band).mean(axis=1)) / band.mean(axis=1)
+            strength[flatness > .78] = 0
+            # An octave has 48 quarter-semitone bins. A loud second harmonic
+            # alone also boosts the score of the pitch below it. Require an
+            # actual peak at half the frequency before considering a switch.
+            rows = np.arange(len(best))
+            lower = np.maximum(0, best-48)
+            octave_evidence.extend(
+                (best >= 48) &
+                (clean[rows,bins[lower]] > .10*clean[rows,bins[best]]) &
+                (score[rows,lower] > .70*score[rows,best]))
         curves.extend(grid[best])
-        strengths.extend(score.max(axis=1))
-    return np.array(curves), np.array(strengths), np.array(attacks)
+        strengths.extend(strength)
+    curve = np.array(curves)
+    if playable:
+        # Look across chunk boundaries. Keep sustained register changes and
+        # real octave jumps where the lower note has stopped sounding.
+        register = ndimage.median_filter(curve, 41)
+        curve[np.array(octave_evidence) & (abs(curve-12-register) < 3)] -= 12
+    return curve, np.array(strengths), np.array(attacks)
 
 
-def combine_pitch(curve, neural, low):
+def combine_pitch(curve, neural, low, playable=False):
     """Use neural periodicity and the local register to resolve overtones.
 
     Never average two competing pitches. Preserve large, well-supported
@@ -182,16 +210,81 @@ def combine_pitch(curve, neural, low):
     # persistent disagreement before switching registers for a whole phrase.
     lower = ndimage.uniform_filter1d((valid & (curve-midi>7)).astype(float), 61)
     use = valid & (agree | (closer & (lower > .55)) | (curve > TOP_NOTE))
+    if playable:
+        # Revisit short octave disagreements after the main register pass.
+        # Require both a strong neural estimate and nearby accepted pitches
+        # at that same lower note. CREPE alone often follows rhythm guitar.
+        local = ndimage.median_filter(np.where(use, midi, curve), 35)
+        use |= valid & (reliability >= .65) & (abs(curve-midi-12) < .7) & (abs(midi-local) < 1)
     return np.where(use, np.clip(midi,low,88), curve), (valid & ~agree) | (reliability < .18)
 
 
-def transcribe(samples, bpm, low=52, home=10, neural=None):
+def pitch_ramp(frames, start, end):
+    """Look for ordered movement over several 10 ms frames, in either direction."""
+    # Normalize a semitone and a whole-step bend to the same 0..1 range.
+    # Two slightly different estimates of a steady pitch are not a ramp.
+    progress = (frames-start)/(end-start)
+    origins = np.flatnonzero(progress <= .18)
+    targets = np.flatnonzero(progress >= .82)
+    if (not len(origins) or not len(targets) or targets[0]-origins[-1] < 3
+            or progress.min() < -.35 or progress.max() > 1.35):
+        return False
+    delta = np.diff(progress[origins[-1]:targets[0]+1])
+    return bool(delta.min() >= -.12 and delta.max() <= .55 and
+                np.count_nonzero(delta > .06) >= 3)
+
+
+def playable_phrase(events, curve, chatter, attacks, threshold, step):
+    """Remove isolated guesses and check the fine pitch trace for fast trills."""
+    phrase = []
+    for i, ev in enumerate(events):
+        t = ev['t']
+        a = round(t*step*100)
+        isolated = ((not i or events[i-1]['t']+events[i-1]['d'] < t) and
+                    (i+1 == len(events) or events[i+1]['t'] > t+ev['d']))
+        # One surviving cell surrounded by rejected pitches can sound like
+        # a random pluck. Preserve clear attacks and notes in quiet passages.
+        if (isolated and ev['d']==1 and chatter[a] > .10 and
+                max(attacks[max(0,a-2):a+3]) < threshold):
+            continue
+        phrase.append(ev)
+        if len(phrase) < 5:
+            continue
+        run = phrase[-5:]
+        base = run[0]['m']
+        span = run[1]['m']-base
+        if not 1 <= span <= 2 or base+span > TOP_NOTE:
+            continue
+        if any(n['fx']!='pick' or n['m']!=base+span*(j%2) for j,n in enumerate(run)):
+            continue
+        duration = sum(n['d'] for n in run)
+        if duration*step > .9 or run[0]['t']+duration != t+ev['d']:
+            continue
+        # Five alternating tab notes alone can be ordinary picking. Require
+        # extra oscillation faster than the grid before combining them.
+        start, end = round(run[0]['t']*step*100), round((t+ev['d'])*step*100)
+        trace = ndimage.median_filter(curve[start:end], 3)
+        peaks = signal.find_peaks(trace, height=base+.75*span, distance=5,
+                                  prominence=.65*span)[0]
+        if len(peaks)>=3 and np.max(abs(trace-base-span/2)) <= span/2+.75:
+            phrase[-5:] = [dict(run[0],fx='trill',amount=span,d=duration)]
+    return phrase
+
+
+def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable'):
     """Pick the most persistent pitch in each cell, then join sustained cells."""
-    spectral, strength, attacks = track(samples, low)
-    curve, conflict = combine_pitch(spectral, neural, low)
+    playable = mode == 'playable'
+    spectral, strength, attacks = track(samples, low, playable)
+    curve, conflict = combine_pitch(spectral, neural, low, playable)
     step = 15/bpm
     count = max(1, int(np.ceil(len(samples)/SR/step - 1e-6)))
-    silence = max(.002, .125*np.percentile(strength, 93))
+    reference = np.percentile(strength, 93)
+    silence = max(.002, .125*reference)
+    if playable:
+        # Count large pitch jumps over half a second. A muddy chord can
+        # produce a different winner every few frames, even at high volume.
+        jumps = abs(np.diff(curve, prepend=curve[0])) > 5
+        chatter = ndimage.uniform_filter1d(jumps.astype(float), 51)
     threshold = np.percentile(attacks, 90)
     events = []
     support = {}
@@ -199,18 +292,30 @@ def transcribe(samples, bpm, low=52, home=10, neural=None):
         a, b = round(i*step*100), round((i+1)*step*100)
         region = slice(a+1, b)
         values = curve[region]
-        if not len(values) or np.median(strength[region]) < silence:
+        if not len(values):
+            continue
+        level = np.median(strength[region])
+        if level < silence:
             continue
         votes = np.bincount(np.rint(values).astype(int), weights=strength[region])
         midi = int(votes.argmax())
         # This is a review hint, not a calibrated probability. Count nearby
         # pitches as supporting evidence for vibrating or slightly flat notes.
         stability = np.average(abs(values-midi)<.7, weights=strength[region])
+        if playable:
+            # Prefer a rest to a string of guesses. Clean, stable notes can
+            # still pass, including fast alternate picking and quiet leads.
+            unstable = chatter[region].mean() > .12 and stability < .80
+            weak = level < .55*reference or (neural is not None and
+                                            np.median(neural[1][region]) < .25)
+            if (unstable and weak) or (stability < .45 and level < .5*reference):
+                continue
         support[i] = float(stability * (1-.45*conflict[region].mean()))
         prev = events[-1] if events else None
         connected = prev and prev['t']+prev['d'] == i
         attack = np.max(attacks[max(a-2, 0):a+3]) > threshold
-        if connected and prev['m'] == midi and not attack and prev['d'] < 64:
+        if (connected and prev['m'] == midi and not attack and prev['d'] < 64
+                and not (playable and prev['fx']=='bend')):
             prev['d'] += 1
             continue
         # A rising contour through intermediate pitches suggests a bend.
@@ -219,20 +324,32 @@ def transcribe(samples, bpm, low=52, home=10, neural=None):
             middle = curve[max(a-5,0):a+6]
             # A changing pitch itself increases spectral flux. Allow a modest
             # attack if there are multiple distinct steps along the ramp.
-            between=middle[(middle>prev['m']+.12) & (middle<midi-.12)]
-            if len(np.unique(between))>=2 and max(attacks[max(0,a-2):a+3]) < threshold*1.35:
+            if playable:
+                rising = pitch_ramp(middle,prev['m'],midi)
+            else:
+                between=middle[(middle>prev['m']+.12) & (middle<midi-.12)]
+                rising = len(np.unique(between))>=2
+            if rising and max(attacks[max(0,a-2):a+3]) < threshold*1.35:
                 prev.update(fx='bend', amount=midi-prev['m'], d=prev['d']+1)
                 continue
         if connected and prev['fx']=='bend' and prev['d']<64:
             if midi == prev['m']+prev['amount'] and not attack:
                 prev['d'] += 1
                 continue
-            if midi == prev['m'] and max(attacks[max(a-2,0):a+3]) < threshold*1.4:
+            if (midi == prev['m'] and max(attacks[max(a-2,0):a+3]) < threshold*1.4
+                    and (not playable or pitch_ramp(curve[max(a-5,0):a+6],midi+prev['amount'],midi))):
                 prev['fx']='release'
                 prev['d']+=1
                 continue
+        # A verified bend may sustain above fret 21. An isolated target
+        # cannot tell us how it was reached. Skip it before fit_neck can
+        # invent a bend, leaving the old behavior for Original and old saves.
+        if playable and midi > TOP_NOTE:
+            continue
         events.append(dict(m=midi,t=i,d=1,fx='pick',amount=2))
-    notes = positions(events, home)
+    if playable:
+        events = playable_phrase(events, curve, chatter, attacks, threshold, step)
+    notes = positions(events, home, playable=playable)
     for j, n in enumerate(notes):
         a, b = round(n['t']*step*100), round((n['t']+n['d'])*step*100)
         score = np.mean([support[i] for i in range(n['t'],n['t']+n['d'])])
