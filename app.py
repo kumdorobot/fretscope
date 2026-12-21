@@ -42,6 +42,7 @@ class Note(BaseModel):
     fx: Literal['pick','hammer','pull','slide','bend','release','vibrato','trill']
     amount: int = Field(ge=1, le=5, default=2)
     confidence: float | None = Field(default=None, ge=0, le=1)
+    scale_corrected: bool | None = None
 
 
 class Changes(BaseModel):

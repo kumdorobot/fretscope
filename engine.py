@@ -271,6 +271,72 @@ def playable_phrase(events, curve, chatter, attacks, threshold, step):
     return phrase
 
 
+def local_scales(events, support, center):
+    """Keep plausible pitch sets near a bar, without guessing a single tonic."""
+    # Four bars on either side allow the harmony to change in longer takes.
+    # Repeated notes help, but one repeated riff shouldn't decide the key.
+    weights = np.zeros(12)
+    for ev in events:
+        t, d = ev['t'], ev['d']
+        if abs(t-center) > 64:
+            continue
+        quality = sum(support[i] for i in range(t,t+d))/d
+        if quality >= .65:
+            weights[ev['m']%12] += np.sqrt(d)*quality
+    if np.count_nonzero(weights) < 5:
+        return []
+    weights = np.sqrt(weights)
+    weights /= weights.sum()
+    # Each natural minor shares its notes with its relative major. Nearby
+    # scales can also agree about one particular note even if the key is fuzzy.
+    scales = [{(root+d)%12 for d in (0,2,3,5,7,8,10)} for root in range(12)]
+    scores = [sum(weights[list(scale)]) for scale in scales]
+    best = max(scores)
+    if best < .80:
+        return []
+    return [scale for scale,score in zip(scales,scores) if score >= best-.05]
+
+
+def resolve_pitches(events, support, curve, strength, step, low):
+    """Use scale agreement only to break close calls on short, plain notes."""
+    result = []
+    contexts = {}
+    for ev in events:
+        t, midi = ev['t'], ev['m']
+        if ev['fx'] != 'pick' or ev['d'] != 1:
+            result.append(ev)
+            continue
+        region = slice(round(t*step*100)+1, round((t+1)*step*100))
+        pitches, weights = curve[region], strength[region]
+
+        # Split each frame's vote between the two nearest frets. A pitch
+        # 40 cents sharp contributes 60% here and 40% one semitone higher.
+        def evidence(target):
+            return np.average(np.maximum(0,1-abs(pitches-target)),weights=weights)
+
+        direct = evidence(midi)
+        if direct >= .65:
+            result.append(ev)  # Preserve clearly played chromatic notes.
+            continue
+        bar = t//16
+        if bar not in contexts:
+            contexts[bar] = local_scales(events, support, bar*16+8)
+        scales = contexts[bar]
+        if scales and all(midi%12 not in scale for scale in scales):
+            # Correct by at most one fret, and only to a pitch actually
+            # heard across several frames. Never round to a scale by default.
+            candidates = [m for m in (midi-1,midi+1)
+                          if low <= m <= TOP_NOTE and all(m%12 in scale for scale in scales)
+                          and evidence(m) >= .35
+                          and np.count_nonzero((abs(pitches-m) <= .35) & (weights>0)) >= 2]
+            if len(candidates)==1:
+                result.append(dict(ev,m=candidates[0],corrected=True))
+        elif direct >= .55 and scales and all(midi%12 in scale for scale in scales):
+            result.append(ev)
+        # Otherwise leave this cell empty. Its neighbours keep their timing.
+    return result
+
+
 def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable'):
     """Pick the most persistent pitch in each cell, then join sustained cells."""
     playable = mode == 'playable'
@@ -349,6 +415,7 @@ def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable'):
         events.append(dict(m=midi,t=i,d=1,fx='pick',amount=2))
     if playable:
         events = playable_phrase(events, curve, chatter, attacks, threshold, step)
+        events = resolve_pitches(events, support, curve, strength, step, low)
     notes = positions(events, home, playable=playable)
     for j, n in enumerate(notes):
         a, b = round(n['t']*step*100), round((n['t']+n['d'])*step*100)
@@ -356,6 +423,11 @@ def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable'):
         if n['fx']=='bend' and n['f']==MAX_FRET:
             score = min(score, .5)
         n['confidence'] = round(float(score), 2)
+        if events[j].get('corrected'):
+            # Keep it easy to audition the alternative with Review next.
+            n['confidence'] = min(n['confidence'], .64)
+            n['scale_corrected'] = True
+            continue
         if n['fx']!='pick':
             continue
         if n['d']*step >= .32:

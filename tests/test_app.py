@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 import app
 from engine import (SR, combine_pitch, grid_delay, guide, hz, pitch, pitch_ramp,
-                    playable_phrase, positions, transcribe)
+                    playable_phrase, positions, resolve_pitches, transcribe)
 
 
 class SignalTests(unittest.TestCase):
@@ -135,6 +135,53 @@ class SignalTests(unittest.TestCase):
             self.assertAlmostEqual(wav.getnframes()/wav.getframerate(),demo['end']-demo['start'],4)
 
 
+class ScaleTests(unittest.TestCase):
+    def resolve(self, frames, *, context=(72,74,75,77,79,80,82), midi=76, low=52):
+        # With a grid step of 0.11 seconds, each cell has ten inner
+        # frames. Keep the input pitches independent of the audio detector.
+        events = [dict(t=i,d=1,m=m,fx='pick',amount=2) for i,m in enumerate((*context,midi))]
+        support = {i:1. for i in range(len(events))}
+        support[len(context)] = .55
+        curve = np.repeat([*context,midi],11).astype(float)
+        curve[-10:] = frames
+        result = resolve_pitches(events,support,curve,np.ones_like(curve),.11,low)
+        return [n['m'] for n in result if n['t']==len(context)]
+
+    def test_nearby_scales_agree_on_one_fret_correction(self):
+        frames = [75]*3 + [75.85]*7
+        # Both C minor and G minor fit these six pitches and agree on Eb.
+        self.assertEqual(self.resolve(frames,context=(72,74,75,77,79,82)),[75])
+        self.assertEqual(self.resolve(frames,context=(72,74,75)),[])
+        self.assertEqual(self.resolve(frames,low=76),[])
+        self.assertEqual(self.resolve([76.2]*7+[77]*3),[77])
+
+    def test_keep_chromatic_pitches_and_omit_unresolved_cells(self):
+        self.assertEqual(self.resolve([76]*10),[76])
+        self.assertEqual(self.resolve([76]*6+[80]*4),[])
+        self.assertEqual(self.resolve([75]*4+[76]*2+[77]*4),[])
+        self.assertEqual(self.resolve([75]*5+[82]*5,midi=75),[])
+
+    def test_modes_and_timing_with_mixed_pitches(self):
+        # The ambiguous cell sits between two clear notes. Removing a note
+        # must not move the following attack or extend the preceding one.
+        melody = [72,74,75,77,79,80,82,74,76,74,76,77,76,76]
+        audio = np.zeros(len(melody)*SR//10)
+        curve = np.repeat(melody,10).astype(float)
+        curve[81:90] = [75]*3+[75.85]*6
+        curve[101:110] = [76]*5+[80]*4
+        with patch.object(app.engine,'track',return_value=(curve,np.ones_like(curve),np.zeros_like(curve))):
+            played = {n['t']:n for n in transcribe(audio,150)}
+            original = {n['t']:n for n in transcribe(audio,150,mode='original')}
+        self.assertEqual(pitch(played[8]),75)
+        self.assertTrue(played[8]['scale_corrected'])
+        self.assertLess(played[8]['confidence'],.65)
+        self.assertNotIn(10,played)
+        self.assertEqual(played[9]['d'],1)
+        self.assertEqual(pitch(played[11]),77)
+        self.assertEqual((pitch(played[12]),played[12]['d']),(76,2))
+        self.assertEqual([pitch(original[i]) for i in (8,10)],[76,76])
+
+
 class WorkflowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -170,6 +217,7 @@ class WorkflowTests(unittest.TestCase):
         path='/api/takes/'+new['id']
         change=dict(name='Edited',notes=new['notes'],version=0)
         change['notes'][0]['f']=7
+        change['notes'][1].update(confidence=.58,scale_corrected=True)
         r=c.put(path,json=change).raise_for_status()
         self.assertEqual(c.get(path).json()['notes'][0]['f'],7)
         self.assertEqual(c.put(path,json=change).status_code,409)
@@ -179,7 +227,9 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(raw.startswith(head))
             if fmt=='json':
                 self.assertEqual(json.loads(raw)['mode'],'playable')
+                self.assertTrue(json.loads(raw)['notes'][1]['scale_corrected'])
             if fmt=='html':
+                self.assertIn(b'"scale_corrected":true',raw)
                 self.assertIn(b'href="data:image/x-icon;base64,',raw)
                 self.assertNotIn(b'href="/favicon.ico"',raw)
             if fmt=='mid':

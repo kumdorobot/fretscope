@@ -71,6 +71,10 @@ Under **Select region**, choose **Mode** independently of **Input** and **Pitch*
 - **Playable** is the default for new takes. It checks for a lower note under a loud overtone, reduces string skips during fast runs and looks for rapid alternation before suggesting a trill. It can leave gaps where the lead disappears into the backing. Quiet or unusual notes can be missed.
 - **Original** runs the earlier transcription algorithm for comparison. It keeps more uncertain pitches and suggests bends for pitches above the 21st fret.
 
+Playable also checks short, uncertain notes against the scales that fit the surrounding bars. It can move a note by one semitone when the likely scales agree and the audio supports that pitch. Clear chromatic notes, sustained notes, bends, releases and trills keep their pitches. When the evidence is too weak, the cell stays empty and later notes keep their timing.
+
+Use **Review next** to audition amber underlines. A note labeled **Scale correction** is a suggestion. Apply to accept it or change the fret. You can fill any gap in Edit mode. The fretboard scale menu only controls the display. To use the new analysis on a saved recording, create another Playable take.
+
 In Playable mode, a bend needs a rising pitch trace. A steady high E♭ on its own won’t produce a `21b23` marking. If a bend starts before the clip or the movement is obscured, you can add it by hand. A slide can also look like a bend, so check suggested techniques against the recording.
 
 To compare modes, open a saved take, choose **Select region**, keep the same boundaries, tempo, preferred fret and pitch settings, and uncheck **Align to attacks**. Change **Mode** and choose **Create take**. The new take shows its mode next to the pitch detector. Your existing takes and edits stay intact.

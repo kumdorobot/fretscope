@@ -238,7 +238,7 @@ function detectorHint(){
   const mode=$('source').value, detector=$('detector').value;
   $('mode').disabled=$('align').disabled=$('detector').disabled=mode==='blank';
   $('modeInfo').textContent=mode==='blank'?'':$('mode').value==='playable'?
-    'Playable filters likely overtones, leaves gaps for unclear notes and checks for a pitch rise before marking a bend.':
+    'Playable filters overtones, checks bends and uses nearby scales to resolve close pitches. Unclear notes leave gaps.':
     'Original keeps more pitch changes and suggests bends for notes above fret 21.';
   const hybrid=detector==='hybrid'||(detector==='auto'&&hasNeural&&mode==='guitar');
   $('pitchInfo').textContent=mode==='blank'?'':hybrid?
@@ -415,7 +415,10 @@ function barSVG(b,grid){
     const center=x+Math.max(0,(w-26)/2);
     html+='<g id="note'+tick+'"><rect x="'+(center-w/2)+'" y="'+(y-8)+'" width="'+w+'" height="16" rx="3" fill="white"/>'+
       text(center,y+size*.34,word,size,n.fx==='pick'?'#142d3e':'#007062',738);
-    if(uncertain(n))html+='<title>Check this note by ear</title><path d="M'+(center-7)+' '+(y+7)+'h14" stroke="#c97d00" stroke-width="2.5"/>';
+    if(uncertain(n)){
+      const hint=n.scale_corrected?'Scale correction · Check this note by ear':'Check this note by ear';
+      html+='<title>'+hint+'</title><path d="M'+(center-7)+' '+(y+7)+'h14" stroke="#c97d00" stroke-width="2.5"/>';
+    }
     html+='</g>';
   }
   return html+'<g id="line'+b+'" visibility="hidden" fill="#e43a23"><path d="M0 48V152" stroke="#e43a23" stroke-width="3" opacity=".83"/><path d="M-6 45H6L0 53Z M-6 158H6L0 150Z"/></g></svg>';
@@ -491,6 +494,7 @@ function selectCell(t,s){
   $('slot').setCustomValidity('');
   $('duration').setCustomValidity('');
   $('position').textContent='Bar '+(1+Math.floor(t/16))+' · '+(1+Math.floor((t%16)/4))+['','e','&','a'][t%4];
+  if(hit?.scale_corrected)$('position').textContent+=' · Scale correction';
   $('editor').hidden=false;
   $('string').value=n.s;$('fret').value=n.f;$('duration').value=n.d;
   $('fx').value=n.fx;$('amount').value=n.amount;$('remove').disabled=!hit;
