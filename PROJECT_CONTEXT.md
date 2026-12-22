@@ -1,0 +1,74 @@
+# FretScope project context
+
+Use this alongside [AGENTS.md](AGENTS.md) and the [user guide](README.md). It records why FretScope behaves as it does and how to investigate the next problem.
+
+## What the guitarist needs
+
+The project started with a short solo and a moving line over the tab. The core workflow is still to hear a phrase, slow it down, see where to put your fingers and fix anything that sounds wrong. Users often drop in a whole song. They need precise boundaries to keep a vocal entrance out of the solo.
+
+The maintainer uses Windows with Ubuntu under WSL and an NVIDIA GPU. Support CPU-only Linux too. The 21-fret neck is intentional. Keep the player compact and let the fretboard replace the waveform or pop out onto another display.
+
+On a Windows-mounted drive, uv may warn that it cannot hardlink from its Linux cache. It falls back to copying files. Set `UV_LINK_MODE=copy` for that install if needed. The app and optional audio workers have different NumPy requirements, so keep their environments separate. [start.sh](start.sh) detects the optional executables or accepts `FRETSCOPE_DEMUCS` and `FRETSCOPE_PITCH_PYTHON` overrides.
+
+## Follow one take through the code
+
+| Stage | Where to look | What matters |
+| --- | --- | --- |
+| Import | [app.py](app.py) · `import_song`, `decode` | FFmpeg decodes a stereo 44.1 kHz WAV once. The UI gets a small waveform envelope. Imports accept MP3, WAV and FLAC up to 350 MiB and 15 minutes. |
+| Select | [static/app.js](static/app.js) · `chooseRegion`, `readTimes`, `setRegion` | Drag handles and typed timestamps share the same passage. Only the untouched one-minute suggestion may move automatically when typing a later Start. Preserve a manually chosen End. |
+| Analyze | [app.py](app.py) · `analyze`, `separate`, `neural_frames` | Analyze 0.25–180 seconds. Estimate tempo and optional attack alignment from the mix before separation. Alignment can advance Start by less than a sixteenth. End stays fixed. |
+| Transcribe | [engine.py](engine.py) · `transcribe`, `positions` | Turn 16 kHz mono audio into one lead line. Assign guitar positions across the phrase with dynamic programming. Preferred fret is a soft cost. |
+| Practice | [static/app.js](static/app.js) · `prepare`, `syncPlayer`, `barSVG` and [static/neck.js](static/neck.js) | Use the audio clock for the cursor and finger position. The fretboard's Auto scale looks at the whole take. Display settings do not edit the tab. |
+| Export | [portable.py](portable.py), [scores.py](scores.py), [engine.py](engine.py) · `guide` | HTML embeds the selected mix, synthesized guide and optional guitar stem. PDF, MIDI, MusicXML, JSON and WAV use the current editor state, including unsaved edits. |
+
+**Refactoring caution.** `portable.runtime` extracts JavaScript by matching function names and boundary comments in `static/app.js`. If these move, check the extraction points and open an exported HTML page with the server stopped. The page should play without network access or take-management controls.
+
+## Timing and note format
+
+For a note such as `{"t":16,"d":4,"s":1,"f":13,"fx":"bend","amount":2}`, the guitarist starts on B-string fret 13 at bar 2, beat 1 and bends C up to D. The event occupies a quarter note.
+
+- `t` and `d` are start and length in sixteenths. Each cell lasts `15 / bpm` seconds. The full-song timestamp is `take.start + t * 15 / take.bpm`. UI bars start at 1 and internal ticks start at 0.
+- `s` indexes high e, B, G, D, A, low E in that order. Open-string MIDI pitches are 64, 59, 55, 50, 45, 40. `f` is the physical fret. `amount` is measured in semitones.
+- Notes are ordered, bounded by the take and non-overlapping. An omitted note leaves its slot empty. Keep later attacks in their original slots.
+- Full-song playback uses the absolute offset. Stems, the guide and all audio in the portable page start at passage time zero. Speed changes playback rate while preserving the stored BPM and note grid.
+
+## How to judge a transcription
+
+**Input, pitch detector and mode are independent.** Demucs isolates guitar with `htdemucs_6s`. It can retain rhythm guitar or other instruments. Reanalyzing a take with an existing stem and unchanged boundaries reuses that separation. Auto pitch uses Hybrid when a guitar stem and the optional worker are available. It uses Spectral on the full mix, where a voice or bass can dominate.
+
+[neural_pitch.py](neural_pitch.py) runs torchcrepe in a separate process. It estimates one frequency and periodicity every 10 ms. Hybrid compares that estimate with spectral harmonics and nearby pitches. Auto can fall back to Spectral on worker failure. Explicit Hybrid surfaces the error. Check `detector`, `device`, `fallback` and `alignment_ms` on the resulting take. The reported device describes the pitch worker. To compare on CPU, use `FRETSCOPE_DEVICE=cpu bash start.sh`.
+
+**Playable** makes the following judgments before the user hears the guide.
+
+1. **Overtones.** A distorted guitar's second harmonic can be louder than its fundamental. In `track` and `combine_pitch`, look for lower-frequency support and continuity. Test a real picked octave jump as a counterexample.
+2. **Bends and trills.** `pitch_ramp` looks for ordered motion through intermediate pitches. A steady high peak alone can produce a spurious `21b23` if passed to `fit_neck`. Playable skips unsupported pitches above the neck before that fallback. Original and legacy refingering retain suggested bends. `playable_phrase` checks for oscillation faster than the grid before combining a run into a trill.
+3. **Scale and ambiguity.** `local_scales` considers reliable pitches within four bars either side of a bar's center. Relative major and natural minor share the same pitch classes. `resolve_pitches` revisits only one-cell picked notes. A one-semitone correction needs agreement among plausible scales and evidence for the candidate in the actual frames. Keep clear chromatic pitches. Leave unresolved slots empty.
+4. **Review.** Confidence is a listening hint. Values below 0.65 get an amber underline. `scale_corrected` identifies an adjusted note. Applying an edit clears the hint, and Undo can restore it. The sound of the tab guide reflects the inferred performance, so compare it with the stem and mix.
+
+## Listening checks from development
+
+These observations come from one muddy, AI-generated electropop solo. The recording stays outside the repo. Use these cases to design general tests and avoid hardcoding a song or bar number. The reference run used an aligned start of 2:01.805, end of 2:29.001, 132.2 BPM, lowest pitch E3, preferred fret 12, Demucs guitar and Hybrid pitch.
+
+| Passage | What went wrong | What to listen for |
+| --- | --- | --- |
+| Bar 2 near 2:05 | A short rise through E♭ toward E became a hard-picked high e fret 12. | Playable suggested `10–11–10` with E♭ flagged for review. A small bend is also plausible. Bar 6 had a similar ambiguity. |
+| Bar 5 near 2:09.52 | A strong overtone around 1,050 Hz interrupted a C near 525 Hz with a one-cell octave jump. | Hold C and listen for C–D alternation. The reference fingering used B-string `13tr15`. Other positions can produce the same pitches. |
+| Bar 15 near 2:27.34 and 2:28.24 | High peaks in the backing produced two synthesized whole-step bends. | The recording lacked convincing upward sweeps. The reference Playable take left the lead silent here. Check that a genuine high bend still works. |
+
+For comparisons, hold the source, precise boundaries, BPM, low pitch and preferred fret fixed. Disable alignment when reusing an already aligned start. Loop at 50–75% and switch between mix, guitar and guide. Compare pitches, attacks and musical continuity. Total note count alone is a poor measure of accuracy.
+
+## Persistence and safety
+
+`FRETSCOPE_DATA` overrides the default `data/` directory. SQLite in `projects.sqlite` stores take JSON and versions. Imported mixes use an asset ID and separated pairs use a stem ID. Back up the whole directory with the server stopped. A JSON export alone does not contain the recording.
+
+Takes have no automatic expiry. Creating a take preserves its siblings. Save and delete check versions to guard against stale tabs. `delete_take` checks the final owner of each audio resource separately, commits the database change and then removes unused WAVs. The demo is protected. The tests use a temporary database and generated audio.
+
+## Possible next experiments
+
+The engine assumes one melody on a fixed sixteenth-note grid in 4/4. Layered guitars, vocals, distortion, tempo changes and triplets can defeat that assumption. Exact string choice and the distinction between slides and bends often remain uncertain.
+
+- Compare a short bend, a chromatic passing note and a deliberately omitted attack with matched audio examples. Preserve the ability to hear and override each suggestion.
+- Evaluate new thresholds on multiple recordings and synthetic fixtures in [tests/test_app.py](tests/test_app.py). Track missed real attacks alongside false octave jumps and invented bends.
+- For playback changes, try entering Start `2:01` before End `2:29` on a fresh five-minute import. Check looping across a bar line, switching sources at reduced speed and reopening an offline export. [tests/player.cjs](tests/player.cjs) covers the simulated clock.
+
+These are ideas for future requests. No new feature is pending from the handoff.
