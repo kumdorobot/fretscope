@@ -72,12 +72,18 @@ dialog canvas{height:142px;border-radius:8px}
 #manager .fields label:first-child{flex:2}
 #manager .fields select{background:white}
 #clearTakes{border:none;color:var(--teal);font-size:13px;padding:3px 6px}
+.takeActions{padding-left:10px}
+.takeActions label,.takeRow label{display:flex;align-items:center;gap:10px;cursor:pointer}
+#manager input[type=checkbox]{flex:none;width:18px;height:18px;margin:0;accent-color:var(--teal)}
+#deleteSelected{color:#a13122;border-color:#f4b8aa}
+#deleteSelected:hover:not(:disabled){background:#fff0ec}
 #takeRows{overflow:auto;min-height:90px;overscroll-behavior:contain}
 .takeRow{display:flex;align-items:center;gap:8px;padding:13px 10px;border-top:1px solid var(--border)}
 .takeRow.current{background:#edf9f6}
 .takeRow strong,.takeRow small{display:block;overflow-wrap:anywhere}
 .takeRow small{color:#4a6570;margin-top:3px;font-size:13px}
-.takeRow div{flex:1;min-width:0}
+.takeRow label,.takeRow span{flex:1;min-width:0;font:inherit}
+.takeRow:has(:checked){box-shadow:inset 3px 0 var(--teal);background:#e1f4ef}
 .takeRow button{color:var(--teal)}
 .takeRow.current button:disabled{opacity:1;border-color:transparent;background:transparent}
 .takeRow .deleteTake{border-color:transparent;background:transparent;color:#a13122}
@@ -89,7 +95,8 @@ dialog canvas{height:142px;border-radius:8px}
   #manager{padding:14px}#manager .fields{padding:10px}
   #manager .fields label:first-child{flex-basis:100%}
   #manager .fields label{min-width:105px}
-  .takeRow{flex-wrap:wrap;padding:10px 6px;gap:5px}.takeRow div{flex-basis:100%}
+  .takeActions{padding-left:6px}
+  .takeRow{flex-wrap:wrap;padding:10px 6px;gap:5px}.takeRow>label,.takeRow>span{flex-basis:100%}
   .takeRow button{padding:6px 10px}
 }
 .detection{margin-top:10px}.detection input{vertical-align:middle}

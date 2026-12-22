@@ -41,6 +41,7 @@ function mark(d){
 // Keep the server's creation order intact. Searching only narrows the
 // manager, so the open take is always reachable in the header.
 let savedTakes=[];
+const selectedTakes=new Set();
 function sortedTakes(){
   const items=savedTakes.slice(), order=$('takeSort').value;
   if(order==='old')return items.reverse();
@@ -70,12 +71,29 @@ function matchingTakes(){
 }
 function showTakes(){
   const items=matchingTakes(), rows=$('takeRows');
+  const all=$('selectTakes'), removeSelected=$('deleteSelected'), boxes=[];
+  function updateSelection(){
+    // Only visible rows can be deleted, even after narrowing a search.
+    selectedTakes.clear();
+    for(const box of boxes)if(box.checked)selectedTakes.add(box.value);
+    const count=selectedTakes.size;
+    all.disabled=!boxes.length;
+    all.checked=count>0&&count===boxes.length;
+    all.indeterminate=count>0&&!all.checked;
+    removeSelected.disabled=!count;
+    removeSelected.textContent='Delete selected'+(count?' ('+count+')':'');
+  }
+  all.onchange=()=>{
+    for(const box of boxes)box.checked=all.checked;
+    updateSelection();
+  };
+  removeSelected.onclick=()=>deleteTakes(items.filter(item=>selectedTakes.has(item.id)));
   $('matchCount').textContent=items.length+' of '+savedTakes.length+(savedTakes.length===1?' take':' takes');
   rows.replaceChildren();
   if(!items.length)rows.textContent='No matches. Try another name or clear the filters.';
   for(const item of items){
     const current=take.id===item.id;
-    const row=document.createElement('div'), details=document.createElement('div');
+    const row=document.createElement('div'), details=document.createElement('span');
     row.className=current?'takeRow current':'takeRow';row.setAttribute('role','listitem');
     // Names are editable and may come straight from a filename.
     const name=document.createElement('strong'), meta=document.createElement('small');
@@ -84,7 +102,14 @@ function showTakes(){
     const mode={playable:'Playable',original:'Original'}[item.mode];
     meta.textContent=[item.id==='demo'?'Built-in study':source,mode,
       stamp(item.start)+' – '+stamp(item.end),item.notes+(item.notes===1?' note':' notes')].filter(Boolean).join(' · ');
-    details.append(name,meta);row.append(details);
+    details.append(name,meta);
+    if(item.id==='demo')row.append(details);
+    else{
+      const label=document.createElement('label'), box=document.createElement('input');
+      box.type='checkbox';box.value=item.id;box.checked=selectedTakes.has(item.id);
+      box.onchange=updateSelection;
+      boxes.push(box);label.append(box,details);row.append(label);
+    }
     const open=document.createElement('button');
     open.textContent=current?'Current':'Open';open.disabled=current;
     open.setAttribute('aria-label',(current?'Current take ':'Open ')+item.name);
@@ -98,13 +123,15 @@ function showTakes(){
       const remove=document.createElement('button');
       remove.className='deleteTake';remove.textContent='Delete';
       remove.setAttribute('aria-label','Delete '+item.name);
-      remove.onclick=()=>deleteTake(item);row.append(remove);
+      remove.onclick=()=>deleteTakes([item]);row.append(remove);
     }
     rows.append(row);
   }
+  updateSelection();
 }
 $('manage').onclick=()=>task('Loading takes…',async()=>{
   stop();await list();$('takeStatus').textContent='';
+  selectedTakes.clear();
   showTakes();$('manager').showModal();
 });
 $('doneTakes').onclick=()=>$('manager').close();
@@ -113,31 +140,39 @@ $('takeSort').onchange=()=>{fillSelector();showTakes();};
 $('clearTakes').onclick=()=>{
   $('takeSearch').value='';$('takeFilter').value='all';showTakes();$('takeSearch').focus();
 };
-async function deleteTake(item){
-  const current=item.id===take.id;
-  const message='Delete “'+item.name+'” ('+stamp(item.start)+' – '+stamp(item.end)+') permanently?'+
-    (current&&dirty?' Unsaved edits will also be lost.':'')+
-    '\n\nUnused local audio copies will be removed. Your original file stays untouched.';
+async function deleteTakes(items){
+  if(!items.length)return;
+  const current=items.find(item=>item.id===take.id), single=items.length===1;
+  const describe=item=>'“'+item.name+'” ('+stamp(item.start)+' – '+stamp(item.end)+')';
+  let message='Delete '+(single?describe(items[0]):items.length+' selected takes')+' permanently?';
+  if(current&&dirty)message+=' Unsaved edits to the current take will also be lost.';
+  if(!single){
+    message+='\n\n'+items.slice(0,6).map(describe).join('\n');
+    if(items.length>6)message+='\n… and '+(items.length-6)+' more';
+  }
+  message+='\n\nUnused local audio copies will be removed. Your original files stay untouched.';
   if(!confirm(message))return;
   const dialog=$('manager'), status=$('takeStatus');
   dialog.oncancel=e=>e.preventDefault();
-  $('takeRows').inert=true;$('doneTakes').disabled=true;
+  dialog.inert=true;
   status.textContent='Deleting…';
   try{
-    const version=current?take.version:item.version;
-    const result=await api('/api/takes/'+item.id+'?version='+version,{method:'DELETE'});
+    const versions=Object.fromEntries(items.map(item=>[item.id,item===current?take.version:item.version]));
+    const result=single?
+      await api('/api/takes/'+items[0].id+'?version='+versions[items[0].id],{method:'DELETE'}):
+      await api('/api/takes/delete',body(versions));
     await list();
     if(current){
       // Prefer another take of the same recording, then the newest entry.
-      const next=savedTakes.find(p=>p.asset===item.asset)||savedTakes[0];
+      const next=savedTakes.find(p=>p.asset===current.asset)||savedTakes[0];
       await openTake(await api('/api/takes/'+next.id));
     }
     showTakes();
-    status.textContent=result.cleanup_failed?'Take deleted. Some unused audio files could not be removed.':
-      'Deleted “'+item.name+'”.';
+    status.textContent='Deleted '+(single?'“'+items[0].name+'”':items.length+' takes')+'.'+
+      (result.cleanup_failed?' Some unused audio files could not be removed.':'');
   }catch(e){status.textContent=e.message;}
   finally{
-    dialog.oncancel=null;$('takeRows').inert=false;$('doneTakes').disabled=false;
+    dialog.oncancel=null;dialog.inert=false;
   }
 }
 async function openTake(p){

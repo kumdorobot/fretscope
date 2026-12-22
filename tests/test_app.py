@@ -60,6 +60,33 @@ class SignalTests(unittest.TestCase):
         jump = np.where(high,high_c,low_c)
         self.assertEqual([pitch(n) for n in transcribe(jump,120)], [72,84,72])
 
+    def test_overtone_at_the_end_of_a_short_note(self):
+        # G and Bb put the local register above Eb. Its second and fourth
+        # harmonics grow louder halfway through, before the next G arrives.
+        t = np.arange(2*SR)/SR
+        backing = np.repeat([67,70]*4 + [70,67]*4, SR//8)
+        outside = np.sin(2*np.pi*hz(backing)*t)
+        low, high, fourth = (np.sin(2*np.pi*hz(m)*t) for m in (63,75,87))
+
+        def phrase(rise=.1, hold=True, end=9, mode='playable'):
+            blend = np.clip((t-1)/rise+.5,0,1)
+            base = low*(1-.5*blend)
+            if not hold:
+                base[t>=1] = 0
+            eb = base + high*(.32+.68*blend) + fourth*(.25+1.35*blend)
+            audio = .25*np.where((t>=7/8) & (t<end/8),eb,outside)
+            return [(n['t'],pitch(n),n['d']) for n in transcribe(audio,120,mode=mode)
+                    if 7<=n['t']<=9]
+
+        self.assertEqual(phrase(),[(7,63,2),(9,67,1)])
+        picked = [(7,63,1),(8,75,1),(9,67,1)]
+        self.assertEqual(phrase(mode='original'),picked)
+        # Keep a fresh attack over a ringing lower string, a jump where
+        # that string stops sounding, and a sustained register change.
+        self.assertEqual(phrase(rise=.01),picked)
+        self.assertEqual(phrase(hold=False),picked)
+        self.assertEqual(phrase(end=12),[(7,63,1),(8,75,4)])
+
     def test_high_bend_requires_a_rise(self):
         t = np.arange(SR)/SR
         high = np.sin(2*np.pi*hz(87)*t)
@@ -84,6 +111,28 @@ class SignalTests(unittest.TestCase):
         self.assertEqual(playable[70],72.)
         # A sustained high part should not be lowered just because it is high.
         np.testing.assert_allclose(combine_pitch(upper,None,52,playable=True)[0],upper)
+
+    def test_hybrid_octave_between_different_neighbours(self):
+        # The second harmonic dominates long enough to win the centered
+        # median. A lower Eb fits between F and G, provided we can hear
+        # both its fundamental and its third harmonic under the loud octave.
+        t = np.arange(SR)/SR
+        def tone(m):
+            return np.sin(2*np.pi*hz(m)*t)
+
+        def phrase(base=.18, third=.45, register=0, reliability=.9, mode='playable'):
+            left, right = 65+register, 67+register
+            eb = base*tone(63) + tone(75) + third*tone(82) + .7*tone(87)
+            audio = .25*np.where(t<.4,tone(left),np.where(t<.6,eb,tone(right)))
+            neural = hz(np.repeat([left,63,right],[40,20,41])), np.full(101,reliability)
+            notes = transcribe(audio,150,neural=neural,mode=mode)
+            return [(n['t'],pitch(n),n['d']) for n in notes]
+
+        self.assertEqual(phrase(),[(0,65,4),(4,63,2),(6,67,4)])
+        for options in (dict(base=0),dict(third=0),dict(register=12),
+                        dict(reliability=.45),dict(mode='original')):
+            with self.subTest(**options):
+                self.assertEqual(phrase(**options)[1],(4,75,2))
 
     def test_playable_trill_requires_extra_oscillation(self):
         events = [dict(m=72+2*(t%2),t=t,d=1,fx='pick',amount=2) for t in range(5)]
@@ -128,6 +177,29 @@ class SignalTests(unittest.TestCase):
                 self.assertEqual(pitch(n)+n['amount'],event['m'])
             else:
                 self.assertEqual(pitch(n),event['m'])
+
+    def test_playable_keeps_repeated_pitch_in_pentatonic_position(self):
+        # C–F–Eb–C–Eb–F. Each step via high e 8 looks easy on its own,
+        # but the run spans five frets. B 13 keeps both Cs under the pinky.
+        melody = [72,77,75,72,75,77,75]
+        for shift in (-5,0,2):
+            events = [dict(t=i,d=1,m=m+shift,fx='pick',amount=2)
+                      for i,m in enumerate(melody)]
+            notes = positions(events,home=10+shift,playable=True)
+            self.assertEqual([(n['s'],n['f']-shift) for n in notes],
+                             [(1,13),(0,13),(0,11),(1,13),(0,11),(0,13),(0,11)])
+            original = positions(events,home=10+shift)
+            self.assertEqual((original[3]['s'],original[3]['f']-shift),(0,8))
+
+    def test_playable_can_use_the_lower_box_and_keep_passing_tones(self):
+        # A descending run fits under the hand at fret 8, including the
+        # chromatic Db between Eb and C. Here both Cs belong on high e.
+        melody = [72,75,73,72,70,67,65,63,60,58,55,53,51,48]
+        events = [dict(t=i,d=1,m=m,fx='pick',amount=2) for i,m in enumerate(melody)]
+        notes = positions(events,home=8,playable=True)
+        self.assertEqual([pitch(n) for n in notes],melody)
+        self.assertTrue(all(8<=n['f']<=11 for n in notes))
+        self.assertEqual([(n['s'],n['f']) for n in notes if pitch(n)==72],[(0,8),(0,8)])
 
     def test_guide(self):
         demo=json.loads((app.ROOT/'demo/solo.json').read_text())
@@ -236,6 +308,31 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(app.HTTPException) as error:
             app.save_new(info,parent=original['id'])
         self.assertEqual(error.exception.status_code,409)
+
+    def test_bulk_delete_is_atomic_and_preserves_shared_audio(self):
+        asset,stem='d'*32,'e'*32
+        mix=app.DATA/(asset+'.wav')
+        stems=[app.DATA/(stem+suffix) for suffix in ['-backing.wav','-guitar.wav']]
+        for path in [mix,*stems]:
+            path.write_bytes(b'audio')
+        info=dict(name='Solo',asset=asset,source='mix',notes=[],start=0,end=4)
+        keeper=app.save_new(info)
+        first,second=[app.save_new(dict(info,stem=stem))['id'] for _ in range(2)]
+        def delete(versions):
+            return self.client.post('/api/takes/delete',json=versions)
+        self.assertEqual(delete({}).status_code,422)
+        for key,version,status in [('demo',0,409),('missing',0,404),(second,1,409)]:
+            self.assertEqual(delete({first:0,key:version}).status_code,status)
+            self.assertEqual(app.fetch(first)['version'],0)
+            self.assertEqual(app.fetch(second)['version'],0)
+            self.assertTrue(all(path.exists() for path in [mix,*stems]))
+        result=delete({first:0,second:0}).raise_for_status().json()
+        self.assertEqual(result,dict(deleted=[first,second],cleanup_failed=0))
+        for key in [first,second]:
+            self.assertEqual(self.client.get('/api/takes/'+key).status_code,404)
+        self.assertEqual(app.fetch(keeper['id']),keeper)
+        self.assertTrue(mix.exists())
+        self.assertFalse(any(path.exists() for path in stems))
 
     def test_delete_protection_and_numbering(self):
         c=self.client

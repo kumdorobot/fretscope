@@ -12,10 +12,11 @@ class Element {
   }
   get ownerDocument(){return ctx.document;}
   appendChild(el){this.child=el;}
+  append(...items){this.children.push(...items);}
   cloneNode(){return new Element();}
   setAttribute(k,v){this[k]=String(v);}
   add(v){this.options.push(v);}
-  replaceChildren(...items){this.options=items;}
+  replaceChildren(...items){this.options=items;this.children=items;}
   getContext(){return {setTransform(){},fillRect(){},clearRect(){}};}
   getBoundingClientRect(){return {top:300,bottom:450,left:10,width:this.clientWidth};}
   setPointerCapture(id){this.captured=id;}
@@ -39,7 +40,8 @@ for(const m of fs.readFileSync('static/index.html','utf8').matchAll(/id="([^"]+)
 nodes.rate.value='100';nodes.fret.max='21';nodes.source.options=[{},{}];nodes.detector.options=[{},{},{}];
 const ctx={
   Element,console,assert,Audio,Option:class{},URL,innerHeight:900,Blob,window:{addEventListener(){},scrollTo(){},scrollBy(){}},
-  document:{getElementById:id=>nodes[id],querySelectorAll:()=>[],addEventListener(){}},
+  document:{getElementById:id=>nodes[id],createElement:()=>new Element(),querySelectorAll:()=>[],addEventListener(){}},
+  confirm:()=>false,
   requestAnimationFrame(){},
   fetch:async url=>({ok:true,json:async()=>url==='/api/takes'?{items:[demo]}:structuredClone(demo),
                       blob:async()=>new Blob(['hello'])})
@@ -248,5 +250,56 @@ setImmediate(async()=>{
     assert.equal(take.notes[1].scale_corrected,true);
     console.log('Passed confidence highlighting, review and undo.');
     console.log('Passed speed, cursor, loop, guide, edit, undo, redo and deletion tests.');
+
+    const study=take;
+    take={...study,id:'a',asset:'jam',name:'Jam 1',version:2};
+    mark(true);
+    let entries=[take,{...take,id:'b',name:'Jam 2',version:3},
+      {...take,id:'c',name:'Other',asset:'other'},{...take,id:'d',name:'Keeper'},study];
+    let requests=0, allow=false, conflict=true;
+    api=async(path,options)=>{
+      if(path==='/api/takes')return {items:entries.map(p=>({...p,notes:p.notes.length}))};
+      if(path==='/api/takes/delete'){
+        requests++;
+        assert.equal(options.method,'POST');
+        assert.deepEqual(JSON.parse(options.body),{a:2,b:3});
+        if(conflict)throw Error('Changed in another tab');
+        entries=entries.slice(2);
+        return {cleanup_failed:0};
+      }
+      assert.equal(path,'/api/takes/d');
+      return entries[1];
+    };
+    confirm=message=>{
+      assert.match(message,/2 selected takes/);
+      assert.match(message,/Unsaved edits/);
+      return allow;
+    };
+    await $('manage').onclick();
+    const all=$('selectTakes'), bulk=$('deleteSelected');
+    assert(bulk.disabled);
+    const firstBox=$('takeRows').children[0].children[0].children[0];
+    firstBox.checked=true;firstBox.onchange();
+    assert(all.indeterminate);
+    $('takeSort').value='old';$('takeSort').onchange();
+    assert(selectedTakes.has('a'));
+    all.checked=true;all.onchange();
+    assert.equal(bulk.textContent,'Delete selected (4)');
+    $('takeSearch').value='jam';$('takeSearch').oninput();
+    assert.equal(bulk.textContent,'Delete selected (2)');
+    $('clearTakes').onclick();
+    assert(all.indeterminate);
+    await bulk.onclick();
+    assert.equal(requests,0);
+    allow=true;await bulk.onclick();
+    assert.match($('takeStatus').textContent,/Changed/);
+    assert.equal($('manager').inert,false);
+    assert(dirty&&selectedTakes.size===2);
+    conflict=false;await bulk.onclick();
+    assert.equal(requests,2);
+    assert.equal(take.id,'d');
+    assert(!dirty&&bulk.disabled&&!all.checked&&!all.indeterminate);
+    assert.equal($('takeStatus').textContent,'Deleted 2 takes.');
+    console.log('Passed take selection, bulk deletion, cancellation, conflicts and reopening tests.');
   })()`,ctx);
 });

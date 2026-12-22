@@ -73,6 +73,8 @@ Under **Select region**, choose **Mode** independently of **Input** and **Pitch*
 - **Playable** is the default for new takes. It checks for a lower note under a loud overtone, reduces string skips during fast runs and looks for rapid alternation before suggesting a trill. It can leave gaps where the lead disappears into the backing. Quiet or unusual notes can be missed.
 - **Original** runs the earlier transcription algorithm for comparison. It keeps more uncertain pitches and suggests bends for pitches above the 21st fret.
 
+When several strings can play the same pitch, Playable favors keeping a run in one of the five pentatonic boxes. For example, with F and E♭ on high e at frets 13 and 11, you can play C on B at fret 13 and keep your hand in place. In a lower position, high e at fret 8 may be easier. Preferred fret helps choose between positions. Longer gaps make a shift easier, and notes outside the box can still be played.
+
 Playable also checks short, uncertain notes against the scales that fit the surrounding bars. It can move a note by one semitone when the likely scales agree and the audio supports that pitch. Clear chromatic notes, sustained notes, bends, releases and trills keep their pitches. When the evidence is too weak, the cell stays empty and later notes keep their timing.
 
 Use **Review next** to audition amber underlines. A note labeled **Scale correction** is a suggestion. Apply to accept it or change the fret. You can fill any gap in Edit mode. The fretboard scale menu only controls the display. To use the new analysis on a saved recording, create another Playable take.
@@ -121,9 +123,10 @@ Takes stay on this computer until you delete them. Restarting FretScope or updat
 
 - Search by name and filter by recording, input or transcription mode. **Same recording** shows takes made from the same import, even after you rename them.
 - Sort by creation order, name or passage length. Sorting also changes the dropdown order. Search and filters apply inside the manager.
-- Choose **Open** to switch takes or **Delete** to permanently remove one after confirmation. If you delete the open take, FretScope opens another take of the same recording when available. The built-in study stays available.
+- Choose **Open** to switch takes or **Delete** to permanently remove one after confirmation.
+- To delete several takes, check their names or use **Select all shown**, then choose **Delete selected** and confirm once. Sorting keeps your selection. Searching or filtering deselects any takes that disappear from view. If a selected take has changed or is missing, the whole deletion is canceled.
 
-Deleting a take removes local audio copies only when no other take uses them. Your original recording and exported files stay untouched. Back up the data folder before deleting anything you might want to restore.
+If you delete the open take, FretScope opens another take of the same recording when available. The built-in study stays available. Deleting takes removes local audio copies only when no other take uses them. Your original recording and exported files stay untouched. Back up the data folder before deleting anything you might want to restore.
 
 ## Data and export
 

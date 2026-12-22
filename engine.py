@@ -65,11 +65,37 @@ def fit_neck(n):
     return dict(n, s=0, f=MAX_FRET, fx='bend', amount=midi-TOP_NOTE)
 
 
+# Two notes per string, high e to low E, in the five movable pentatonic
+# boxes. Offsets are relative to the index finger. The third box reaches
+# back one fret on G. Moving the whole shape covers any key.
+PENTATONIC_BOXES = (
+    ((0,3), (0,3), (0,2), (0,2), (0,2), (0,3)),
+    ((1,3), (1,3), (0,2), (0,3), (0,3), (1,3)),
+    ((0,2), (0,3), (-1,2), (0,2), (0,2), (0,2)),
+    ((0,3), (1,3), (0,2), (0,2), (0,3), (0,3)),
+    ((1,3), (1,3), (0,3), (0,3), (1,3), (1,3)),
+)
+
+
+def hand_positions(string, fret, extra):
+    """Offer each way to reach this exact note from a nearby box."""
+    for shape, pairs in enumerate(PENTATONIC_BOXES):
+        pair = pairs[string]
+        # Leave room for the upper trill fret in a four-fret span. Wider
+        # trills can still stretch from the index finger. Bends need no room.
+        for offset in range(min(0, pair[0]), max(1, 4-extra)):
+            anchor = fret-offset
+            if 0 <= anchor <= MAX_FRET:
+                # A passing tone costs less than changing boxes mid-run.
+                inside = offset in pair and offset+extra in pair
+                yield anchor, shape, 0 if inside else .4
+
+
 def positions(events, home=10, *, playable=False):
     """Dynamic programming keeps a locally easy note from causing a huge jump.
 
-    Each row lists all ways to play a pitch. For each position keep the cheapest
-    path leading there, then walk back from the cheapest final position.
+    In Playable, keep separate paths for different hand positions even when
+    they play the same fret. The next few notes can reveal which box fits.
     """
     if not events:
         return []
@@ -78,30 +104,33 @@ def positions(events, home=10, *, playable=False):
     for i, ev in enumerate(events):
         choices = []
         extra = ev['amount'] if ev['fx']=='trill' else 0
-        # A rest or a long note gives the hand time to change position.
-        fast = playable and i > 0 and ev['t']-events[i-1]['t'] == 1
+        ticks = ev['t']-events[i-1]['t'] if i else 1
+        fast = playable and ticks == 1
         for string, base in enumerate(TUNING):
             fret = min(ev['m'], TOP_NOTE) - base
             if not 0 <= fret <= MAX_FRET-extra:
                 continue
             cost = .21*abs(fret-home) + .6*max(0, fret-19)
-            if previous:
-                # Prefer neighbouring strings and shifts of at most three frets.
+            # Score the string crossing once per previous path. A fast skip
+            # still costs extra, but can save a whole hand shift.
+            moves = [(price + .35*abs(s-string) + .19*abs(f-fret)
+                      + (.5*max(0, abs(s-string)-1) if fast else 0)
+                      + 1.1*max(0, abs(f-fret)-3), a, b, j)
+                     for j, (s, f, price, _, a, b) in enumerate(previous)]
+            hands = hand_positions(string, fret, extra) if playable else [(0, None, 0)]
+            for anchor, shape, penalty in hands:
+                # Charge for leaving the box plus the distance moved. More
+                # ticks between attacks give the hand time to reposition.
                 movement, parent = min(
-                    (price + .35*abs(s-string) + .19*abs(f-fret)
-                     + (max(0, abs(s-string)-1) if fast else 0)
-                     + 1.1*max(0, abs(f-fret)-3), j)
-                    for j, (s, f, price, _) in enumerate(previous))
-                cost += movement
-            else:
-                parent = None
-            choices.append((string, fret, cost, parent))
+                    ((price + (abs(a-anchor) + (a!=anchor or b!=shape))/ticks, j)
+                     for price, a, b, j in moves), default=(0, None))
+                choices.append((string, fret, cost+penalty+movement, parent, anchor, shape))
         paths.append(choices)
         previous = choices
     idx = min(range(len(previous)), key=lambda j: previous[j][2])
     result = []
     for ev, row in zip(reversed(events), reversed(paths)):
-        string, fret, _, idx = row[idx]
+        string, fret, _, idx, _, _ = row[idx]
         # Keep the target pitch for bends, even above the physical neck.
         result.append(fit_neck(dict(t=ev['t'], d=ev['d'], s=string, f=ev['m']-TUNING[string],
                                     fx=ev['fx'], amount=ev['amount'])))
@@ -142,6 +171,36 @@ def grid_delay(samples, bpm):
     return round(float(shift % step), 3)
 
 
+def ringing_octaves(curve, strong_lower, attacks):
+    """Find short octave jumps where the preceding fundamental keeps ringing."""
+    ringing = np.zeros(len(curve), dtype=bool)
+    threshold = np.percentile(attacks, 90)
+    for start in np.flatnonzero(abs(np.diff(curve)-12) <= .5)+1:
+        lower = curve[start]-12
+        # Require 40 ms of the lower note and no fresh attack near the
+        # crossover. A real octave pick can overlap a ringing string.
+        if (start < 4 or np.any(abs(curve[start-4:start]-lower) > .5)
+                or max(attacks[start-3:start+3]) >= threshold):
+            continue
+        # Only follow a brief overtone (up to 150 ms) to its end. Avoid
+        # lowering the first part of a sustained change of register. Allow
+        # some pitch drift so vibrato alone doesn't end the upper note.
+        exits = np.flatnonzero(abs(curve[start:start+16]-curve[start]) > 1.5)
+        if not len(exits):
+            continue
+        end = start+exits[0]
+        # The lower peak should persist through most of the upper note,
+        # allowing for mixed frames at the edges of the analysis window.
+        if np.mean(strong_lower[start:end]) >= .8:
+            ringing[start:end] = True
+    return ringing
+
+
+def harmonic_peaks(spec):
+    """Suppress broad noise such as snare hits and cymbals around each peak."""
+    return np.maximum(0, spec - .8*ndimage.uniform_filter1d(spec, 45, axis=1))
+
+
 def track(samples, low, playable=False):
     """Measure harmonic support every 10 ms, in chunks to bound memory use."""
     # Quarter-semitone spacing lets us see vibrato and moving pitches.
@@ -149,11 +208,12 @@ def track(samples, low, playable=False):
     freq = hz(grid)
     curves, strengths, attacks = [], [], []
     octave_evidence = []
+    strong_lower = []
     for spec, flux in spectra(samples):
         attacks.extend(flux)
         # A large peak alone may be an overtone. Check multiples of each
         # candidate and suppress broad noise (snare hits, cymbals, etc.).
-        clean = np.maximum(0, spec - .8*ndimage.uniform_filter1d(spec, 45, axis=1))
+        clean = harmonic_peaks(spec)
         bins = np.rint(freq*4096/SR).astype(int)
         score = clean[:, bins]**.72
         for harmonic, weight in [(2,.62), (3,.53), (4,.36), (5,.25)]:
@@ -175,10 +235,12 @@ def track(samples, low, playable=False):
             # actual peak at half the frequency before considering a switch.
             rows = np.arange(len(best))
             lower = np.maximum(0, best-48)
-            octave_evidence.extend(
-                (best >= 48) &
-                (clean[rows,bins[lower]] > .10*clean[rows,bins[best]]) &
-                (score[rows,lower] > .70*score[rows,best]))
+            fundamental, upper = clean[rows,bins[lower]], clean[rows,bins[best]]
+            plausible = (best >= 48) & (score[rows,lower] > .70*score[rows,best])
+            octave_evidence.extend(plausible & (fundamental > .10*upper))
+            # Outside the local register, require a much clearer fundamental
+            # so that faint leakage from another instrument cannot decide.
+            strong_lower.extend(plausible & (fundamental > .30*upper))
         curves.extend(grid[best])
         strengths.extend(strength)
     curve = np.array(curves)
@@ -186,11 +248,38 @@ def track(samples, low, playable=False):
         # Look across chunk boundaries. Keep sustained register changes and
         # real octave jumps where the lower note has stopped sounding.
         register = ndimage.median_filter(curve, 41)
-        curve[np.array(octave_evidence) & (abs(curve-12-register) < 3)] -= 12
+        nearby = np.array(octave_evidence) & (abs(curve-12-register) < 3)
+        curve[nearby | ringing_octaves(curve, strong_lower, attacks)] -= 12
     return curve, np.array(strengths), np.array(attacks)
 
 
-def combine_pitch(curve, neural, low, playable=False):
+def supported_octaves(samples, chosen, midi, octave):
+    """Check brief, stable octave disagreements between two lower notes."""
+    # At 10 ms per frame, 100–300 ms is long enough to check a harmonic
+    # pattern but short enough to avoid moving a sustained upper phrase.
+    edges = np.flatnonzero(np.diff(np.r_[False, octave, False]))
+    for start, end in edges.reshape(-1, 2):
+        if not 10 <= end-start <= 30 or np.ptp(midi[start:end]) > .5:
+            continue
+        lower = np.median(midi[start:end])
+        # The disputed note can dominate the centered median. Check the
+        # quarter-second on either side separately, allowing a major third.
+        sides = (chosen[max(0,start-25):start], chosen[end:end+25])
+        if any(len(side)<10 or abs(np.median(side)-lower)>4.5 for side in sides):
+            continue
+        # The upper note alone cannot produce the lower note's fundamental
+        # or third harmonic. Require both above leakage levels through most
+        # of the run. Only these short candidates need a second spectrum.
+        hop = SR//100  # Pitch frames are 10 ms apart.
+        clip = samples[start*hop:end*hop]
+        spec, _ = next(spectra(clip))
+        bins = np.rint(hz(lower)*np.arange(1,4)*4096/SR).astype(int)
+        base, upper, third = harmonic_peaks(spec)[:,bins].T
+        if np.mean((upper > 0) & (base > .10*upper) & (third > .25*upper)) >= .7:
+            yield slice(start,end)
+
+
+def combine_pitch(curve, neural, low, playable=False, *, samples=None):
     """Use neural periodicity and the local register to resolve overtones.
 
     Never average two competing pitches. Preserve large, well-supported
@@ -214,8 +303,13 @@ def combine_pitch(curve, neural, low, playable=False):
         # Revisit short octave disagreements after the main register pass.
         # Require both a strong neural estimate and nearby accepted pitches
         # at that same lower note. CREPE alone often follows rhythm guitar.
-        local = ndimage.median_filter(np.where(use, midi, curve), 35)
-        use |= valid & (reliability >= .65) & (abs(curve-midi-12) < .7) & (abs(midi-local) < 1)
+        chosen = np.where(use, midi, curve)
+        local = ndimage.median_filter(chosen, 35)
+        octave = valid & (reliability >= .65) & (abs(curve-midi-12) < .7)
+        use |= octave & (abs(midi-local) < 1)
+        if samples is not None:
+            for region in supported_octaves(samples, chosen, midi, octave & ~use):
+                use[region] = True
     return np.where(use, np.clip(midi,low,88), curve), (valid & ~agree) | (reliability < .18)
 
 
@@ -341,7 +435,7 @@ def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable'):
     """Pick the most persistent pitch in each cell, then join sustained cells."""
     playable = mode == 'playable'
     spectral, strength, attacks = track(samples, low, playable)
-    curve, conflict = combine_pitch(spectral, neural, low, playable)
+    curve, conflict = combine_pitch(spectral, neural, low, playable, samples=samples)
     step = 15/bpm
     count = max(1, int(np.ceil(len(samples)/SR/step - 1e-6)))
     reference = np.percentile(strength, 93)

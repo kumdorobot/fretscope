@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -215,27 +215,40 @@ def takes():
 
 @app.delete('/api/takes/{key}')
 def delete_take(key: str, version: int):
-    if key=='demo':
+    return {'deleted':key,'cleanup_failed':remove_takes({key:version})}
+
+
+@app.post('/api/takes/delete')
+def delete_takes(versions: dict[str,int] = Body(min_length=1)):
+    return {'deleted':list(versions),'cleanup_failed':remove_takes(versions)}
+
+
+def remove_takes(versions):
+    if 'demo' in versions:
         raise HTTPException(409,'The built-in study stays available for practice.')
+    candidates=set()
     unused=[]
     with db() as conn:
         conn.execute('BEGIN IMMEDIATE')
-        row=conn.execute('SELECT body,version FROM tabs WHERE id=?',(key,)).fetchone()
-        if not row:
-            raise HTTPException(404,'Take not found')
-        if row[1]!=version:
-            raise HTTPException(409,'This take changed in another tab. Reload before deleting.')
-        info=json.loads(row[0])
-        conn.execute('DELETE FROM tabs WHERE id=?',(key,))
+        for key,version in versions.items():
+            row=conn.execute("""SELECT version,json_extract(body,'$.asset'),json_extract(body,'$.stem')
+                                FROM tabs WHERE id=?""",(key,)).fetchone()
+            if not row:
+                raise HTTPException(404,'Take not found')
+            if row[0]!=version:
+                raise HTTPException(409,'A take changed in another tab. Reload before deleting.')
+            candidates.add(('asset',row[1]))
+            candidates.add(('stem',row[2]))
+        conn.executemany('DELETE FROM tabs WHERE id=?',((key,) for key in versions))
         # Mixes and stem pairs can have different sets of owners. Only
         # remove files created by FretScope, never a user-supplied path.
-        for field,suffixes in [('asset',['.wav']),('stem',['-guitar.wav','-backing.wav'])]:
-            token=info.get(field)
+        for field,token in candidates:
             if not token or not re.fullmatch('[0-9a-f]{32}',token):
                 continue
             shared=conn.execute('SELECT 1 FROM tabs WHERE json_extract(body,?)=? LIMIT 1',
                                 ('$.'+field,token)).fetchone()
             if not shared:
+                suffixes=['.wav'] if field=='asset' else ['-guitar.wav','-backing.wav']
                 unused.extend(DATA/(token+suffix) for suffix in suffixes)
     # Commit the database change before touching files. An interrupted
     # cleanup can leave an unused WAV, but cannot break a surviving take.
@@ -245,7 +258,7 @@ def delete_take(key: str, version: int):
             path.unlink(missing_ok=True)
         except OSError:
             pending+=1
-    return {'deleted':key,'cleanup_failed':pending}
+    return pending
 
 
 @app.post('/api/upload')

@@ -133,6 +133,10 @@ body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display
     </select></label>
   </div>
   <div class="line"><span id="matchCount" role="status"></span><button id="clearTakes">Clear filters</button></div>
+  <div class="line takeActions">
+    <label><input id="selectTakes" type="checkbox"> Select all shown</label>
+    <button id="deleteSelected" disabled>Delete selected</button>
+  </div>
   <div id="takeRows" aria-label="Matching takes" role="list"></div>
   <p id="takeStatus" role="status"></p>
 </dialog>
