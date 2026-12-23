@@ -504,6 +504,71 @@ def repeated_attack(midi, frame, curve, strength, attacks, conflict, threshold, 
             and rebound > 1.5*np.mean(attacks[start:frame]))
 
 
+def low_partial_votes(clip, bins):
+    """Test for a series of strong, evenly spaced upper harmonics."""
+    frames = []
+    for spec, _ in spectra(clip):
+        clean = harmonic_peaks(spec)
+        peak = clean[:,20:500].max(axis=1)[:,None,None]  # ~80 Hz to 2 kHz
+        # Four consecutive partials include two odd ones. A loud octave
+        # alone cannot supply those. Require a dominant peak in the series
+        # so a faint background instrument cannot set the pitch.
+        groups = np.lib.stride_tricks.sliding_window_view(clean[:,bins],4,axis=2)
+        match = (groups.min(axis=3) > .20*peak) & (groups.max(axis=3) > .85*peak)
+        frames.append(match.any(axis=2))
+    return np.concatenate(frames)
+
+
+def recover_low_notes(events, samples, low, step, count, strength, silence, neural):
+    """Revisit rests in Full Neck without displacing the accepted melody."""
+    # Distortion can bury the first five harmonics scored by track().
+    # Look higher for evidence of pitches below the standard E3 cutoff.
+    pitches = np.arange(low, 52)
+    bins = np.rint(hz(pitches)[:,None]*np.arange(3,11)*4096/SR).astype(int)
+    hop = SR//100
+    recovered = []
+    for prev, following in zip([None, *events], [*events, None]):
+        start = prev['t']+prev['d'] if prev else 0
+        end = following['t'] if following else count
+        if end-start < 2:
+            continue
+        # Keep the same 10 ms clock when a gap begins between frames.
+        a, b = round(start*step*100), round(end*step*100)
+        votes = low_partial_votes(samples[a*hop:b*hop], bins)
+        candidates = []
+        for t in range(start,end):
+            i, j = round(t*step*100), round((t+1)*step*100)
+            # A unique pitch must cover most of a full cell, even at a
+            # clipped end. Also reject silence and noise as in the lead pass.
+            good = pitches[votes[i-a:j-a].sum(axis=0) > (j-i)/2]
+            if len(good)!=1 or np.median(strength[i:j]) < silence:
+                continue
+            midi = int(good[0])
+            if neural is not None:
+                # Require independent confirmation for at least a quarter
+                # of the cell, allowing dropouts as the loudest partial shifts.
+                freq, confidence = neural
+                near = abs(freq[i:j]/hz(midi)-1) < .03  # about half a semitone
+                if np.count_nonzero(near & (confidence[i:j] >= .25)) < (j-i)/4:
+                    continue
+            if (candidates and candidates[-1]['m']==midi and
+                    candidates[-1]['t']+candidates[-1]['d']==t):
+                candidates[-1]['d'] += 1
+            else:
+                candidates.append(dict(t=t,d=1,m=midi,fx='pick',amount=2,recovered=True))
+        for n in candidates:
+            # Ignore single-cell coincidences, respect the duration limit
+            # and never suggest a re-pick next to the same accepted note.
+            if not 2 <= n['d'] <= 64:
+                continue
+            if n['t']==start and prev and prev['m']==n['m']:
+                continue
+            if n['t']+n['d']==end and following and following['m']==n['m']:
+                continue
+            recovered.append(n)
+    return sorted(events+recovered, key=lambda n:n['t'])
+
+
 def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable'):
     """Pick the most persistent pitch in each cell, then join sustained cells."""
     playable = mode == 'playable'
@@ -591,8 +656,15 @@ def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable'):
         events = resolve_pitches(events, support, curve, strength, step, low)
         if neural is not None:
             events = resolve_octave_splits(events, spectral, neural, attacks, threshold, step)
+        if low < 52:
+            events = recover_low_notes(events, samples, low, step, count, strength, silence, neural)
     notes = positions(events, home, playable=playable)
     for j, n in enumerate(notes):
+        if events[j].get('recovered'):
+            # The lead contour belongs to the upper partials. Do not use
+            # it to invent a technique or confidence for the lower note.
+            n['confidence'] = .5
+            continue
         a, b = round(n['t']*step*100), round((n['t']+n['d'])*step*100)
         score = np.mean([support[i] for i in range(n['t'],n['t']+n['d'])])
         # Later sustain can confirm pitch, but not the softer attack itself.
@@ -615,7 +687,7 @@ def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable'):
             width = np.percentile(contour,95)-np.percentile(contour,5)
             if len(peaks)>=2 and .28<=width<=1.75:
                 n['fx']='vibrato'
-        if not j or n['fx']!='pick':
+        if not j or n['fx']!='pick' or events[j-1].get('recovered'):
             continue
         prev=notes[j-1]
         if prev['s']!=n['s'] or prev['t']+prev['d']!=n['t']:

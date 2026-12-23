@@ -50,6 +50,53 @@ class SignalTests(unittest.TestCase):
         hiss = np.random.default_rng(32).standard_normal(3*SR)
         self.assertEqual(transcribe(hiss,120),[])
 
+    @staticmethod
+    def distorted_low(midi, harmonics=range(6,11)):
+        # A distorted low string with a missing fundamental. The loudest
+        # partial changes several times per cell, but the spacing persists.
+        t = np.arange(SR//2)/SR
+        return sum((1+.65*np.sin(2*np.pi*13*t+2*h))*np.sin(2*np.pi*hz(midi)*t*h)
+                   for h in harmonics)/len(harmonics)
+
+    def test_low_note_under_changing_upper_harmonics(self):
+        audio = self.distorted_low(40)
+        recovered = transcribe(audio,120,40)
+        self.assertEqual([(n['t'],pitch(n),n['d'],n['fx']) for n in recovered],
+                         [(0,40,4,'pick')])
+        self.assertLess(recovered[0]['confidence'],.65)
+        self.assertNotIn(40,[pitch(n) for n in transcribe(audio,120,40,mode='original')])
+        self.assertNotIn(40,[pitch(n) for n in transcribe(audio,120,52)])
+        for other in (self.distorted_low(40,[6,8,10]), audio[:SR//8], np.zeros(SR)):
+            self.assertNotIn(40,[pitch(n) for n in transcribe(other,120,40)])
+        hiss = np.random.default_rng(32).standard_normal(3*SR)
+        self.assertEqual(transcribe(hiss,120,40),[])
+
+    def test_hybrid_low_gap_needs_confirmation(self):
+        # CREPE drops out intermittently. A low estimate on its own should
+        # not fill a gap, nor should a harmonic series CREPE contradicts.
+        audio = self.distorted_low(47)
+        quality = np.resize([.45,.4,.1,.1,.1],51)
+        def notes(midi):
+            neural = (np.full(51,hz(midi)),quality)
+            return transcribe(audio,120,40,neural=neural)
+        self.assertEqual([(pitch(n),n['d']) for n in notes(47)],[(47,4)])
+        self.assertFalse({47,42}.intersection(pitch(n) for n in notes(42)))
+
+    def test_low_recovery_respects_held_notes_and_attacks(self):
+        # The same partials keep ringing under the accepted high melody.
+        # Only the three empty cells can be filled, with no re-pick when
+        # the next note already has the candidate pitch.
+        audio = np.tile(self.distorted_low(42),3)
+        first = dict(t=0,d=5,m=75,fx='pick',amount=2)
+        last = dict(first,t=8,d=4,m=77)
+        def recover():
+            return app.engine.recover_low_notes([first,last],audio,40,.125,12,
+                                                np.ones(151),.1,None)
+        self.assertEqual([(n['t'],n['d'],n['m']) for n in recover()],
+                         [(0,5,75),(5,3,42),(8,4,77)])
+        last['m'] = 42
+        self.assertEqual(recover(),[first,last])
+
     def test_overtone_vs_real_octave_jump(self):
         # Same loud high C in both clips. Only the first keeps the low C.
         t = np.arange(SR)/SR
