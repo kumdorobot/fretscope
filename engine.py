@@ -431,6 +431,79 @@ def resolve_pitches(events, support, curve, strength, step, low):
     return result
 
 
+def resolve_octave_splits(events, spectral, neural, attacks, threshold, step):
+    """Check whether an apparent octave switch has a separate attack."""
+    frequency, periodicity = neural
+    midi = 69 + 12*np.log2(np.maximum(frequency, 1)/440)
+    result = []
+    for ev in events:
+        prev = result[-1] if result else None
+        if (not prev or prev['fx']!='pick' or ev['fx']!='pick'
+                or abs(prev['m']-ev['m'])!=12):
+            result.append(ev)
+            continue
+        upper = max(prev['m'], ev['m'])
+        gap = ev['t'] - (prev['t']+prev['d'])
+        a = round(ev['t']*step*100)
+        b = round((ev['t']+ev['d'])*step*100)
+        # A single partial must continue across the boundary. Preserve a
+        # picked octave, a longer break, or a real change of spectral pitch.
+        if (gap > 1 or a < 5 or max(attacks[a-2:a+3]) >= threshold
+                or np.any(abs(spectral[a-5:a+5]-upper) > .75)):
+            result.append(ev)
+            continue
+        lower = upper-12
+        if gap==0 and prev['m']==upper and prev['d']==1 and ev['d']<64:
+            # CREPE can lock on late. Join the first cell only when it
+            # already tracks the lower pitch near the boundary, never backs
+            # the upper one, and then confirms the lower for at least 40 ms.
+            first = slice(round(prev['t']*step*100),a)
+            second = slice(a,min(b,round((ev['t']+1)*step*100)))
+            high = (abs(midi[first]-upper)<.5) & (periodicity[first]>.5)
+            low = (abs(midi[second]-lower)<.5) & (periodicity[second]>.65)
+            if (np.all(abs(midi[a-3:a]-lower)<.5) and not high.any()
+                    and np.count_nonzero(low)>=4):
+                result[-1] = dict(ev,t=prev['t'],d=ev['d']+1)
+                continue
+        if gap==1 and ev['m']==upper and ev['d']*step <= .3:
+            # After an ambiguous cell, a vibrating overtone can reappear
+            # as a new high pick. Leave it open if the lower pitch persists
+            # into the gap and returns during the supposed upper note.
+            gap_start = round((ev['t']-1)*step*100)
+            before = (abs(midi[gap_start:a]-lower)<.75) & (periodicity[gap_start:a]>.65)
+            after = (abs(midi[a:b]-lower)<.75) & (periodicity[a:b]>.5)
+            if (np.all(abs(spectral[gap_start:b]-upper)<.75)
+                    and before.mean()>.5 and np.count_nonzero(after)>=3):
+                continue
+        result.append(ev)
+    return result
+
+
+def repeated_attack(midi, frame, curve, strength, attacks, conflict, threshold, step):
+    """Separate a second pick from a continuous change in brightness."""
+    peak = max(attacks[max(0,frame-2):frame+3])
+    # Look about 50 ms either side of a sixteenth boundary. At high tempos
+    # shorten the window so we don't borrow the next note's attack.
+    radius = min(5, round(step*50))
+    start, end = frame-radius, frame+radius+1
+    if start < 0 or end > len(curve) or radius < 3 or threshold <= 0:
+        return peak > threshold
+    if np.any(abs(curve[start:end]-midi) > .5):
+        return peak > threshold
+    # Broadband flux can stay high for an entire distorted note. A new
+    # pick should stand out locally or follow a dip in harmonic strength.
+    valley = min(strength[frame-1:frame+3])
+    shoulders = min(max(strength[start:frame-1]), max(strength[frame+3:end]))
+    dip = valley < .8*shoulders
+    if peak > threshold:
+        return dip or peak > 1.25*threshold or peak > 1.25*np.mean(attacks[start:end])
+    # A softer pick can peak a few frames late. Require a clear rebound,
+    # stable pitch and a distinct rise above the preceding background.
+    rebound = max(attacks[frame:end])
+    return (dip and not np.any(conflict[start:end]) and rebound > .65*threshold
+            and rebound > 1.5*np.mean(attacks[start:frame]))
+
+
 def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable'):
     """Pick the most persistent pitch in each cell, then join sustained cells."""
     playable = mode == 'playable'
@@ -448,6 +521,7 @@ def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable'):
     threshold = np.percentile(attacks, 90)
     events = []
     support = {}
+    soft_attacks = set()
     for i in range(count):
         a, b = round(i*step*100), round((i+1)*step*100)
         region = slice(a+1, b)
@@ -474,6 +548,11 @@ def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable'):
         prev = events[-1] if events else None
         connected = prev and prev['t']+prev['d'] == i
         attack = np.max(attacks[max(a-2, 0):a+3]) > threshold
+        if playable and connected and prev['fx']=='pick' and prev['m']==midi:
+            repeat = repeated_attack(midi, a, curve, strength, attacks, conflict, threshold, step)
+            if repeat and not attack:
+                soft_attacks.add(i)
+            attack = repeat
         if (connected and prev['m'] == midi and not attack and prev['d'] < 64
                 and not (playable and prev['fx']=='bend')):
             prev['d'] += 1
@@ -510,10 +589,15 @@ def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable'):
     if playable:
         events = playable_phrase(events, curve, chatter, attacks, threshold, step)
         events = resolve_pitches(events, support, curve, strength, step, low)
+        if neural is not None:
+            events = resolve_octave_splits(events, spectral, neural, attacks, threshold, step)
     notes = positions(events, home, playable=playable)
     for j, n in enumerate(notes):
         a, b = round(n['t']*step*100), round((n['t']+n['d'])*step*100)
         score = np.mean([support[i] for i in range(n['t'],n['t']+n['d'])])
+        # Later sustain can confirm pitch, but not the softer attack itself.
+        if n['t'] in soft_attacks:
+            score = min(score, .64)
         if n['fx']=='bend' and n['f']==MAX_FRET:
             score = min(score, .5)
         n['confidence'] = round(float(score), 2)

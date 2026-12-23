@@ -14,7 +14,8 @@ from fastapi.testclient import TestClient
 
 import app
 from engine import (SR, combine_pitch, grid_delay, guide, hz, pitch, pitch_ramp,
-                    playable_phrase, positions, resolve_pitches, transcribe)
+                    playable_phrase, positions, resolve_octave_splits, resolve_pitches,
+                    transcribe)
 
 
 class SignalTests(unittest.TestCase):
@@ -146,6 +147,63 @@ class SignalTests(unittest.TestCase):
         n = positions(phrase(fast),home=21,playable=True)[0]
         self.assertEqual((n['fx'],pitch(n)),('trill',72))
         self.assertLessEqual(n['f']+n['amount'],21)
+
+    def test_repeated_pick_needs_a_distinct_attack(self):
+        # One steady note. Flux stays high for two cells, while the only
+        # real re-pick is a softer transient just after a dip in strength.
+        curve = np.full(101,69.)
+        levels = np.ones_like(curve)
+        attacks = np.full_like(curve,.2)
+        attacks[24:47] = 1.
+        attacks[[30,40]] = 1.1
+        levels[70:73] = [.8,.65,.8]
+        attacks[74] = .8
+        audio = np.zeros(SR)
+        def notes(mode='playable'):
+            with patch.object(app.engine,'track',return_value=(curve,levels,attacks)):
+                return transcribe(audio,150,mode=mode)
+        self.assertEqual([n['t'] for n in notes('original')],[0,3,4])
+        played = notes()
+        self.assertEqual([(n['t'],n['d']) for n in played],[(0,7),(7,3)])
+        self.assertLess(played[1]['confidence'],.65)
+        # A swell alone should not add a pick. Keep a sharp new attack
+        # even if the preceding note hasn't died away.
+        attacks[74] = .2
+        attacks[40] = 2.
+        self.assertEqual([n['t'] for n in notes()],[0,4])
+
+    def test_late_lower_pitch_confirmation(self):
+        high = dict(t=0,m=76,d=1,fx='pick',amount=2)
+        low = dict(high,t=1,m=64)
+        spec = np.full(20,76.)
+        freq = np.full(20,hz(64))
+        quality = np.repeat([.15,.9],10)
+        attacks = np.zeros(20)
+        def phrase():
+            return resolve_octave_splits([high,low],spec,(freq,quality),attacks,1,.1)
+        self.assertEqual(phrase(),[dict(low,t=0,d=2)])
+        attacks[10] = 1.5
+        self.assertEqual(phrase(),[high,low])
+        attacks[10] = 0
+        freq[:6] = hz(76)
+        quality[:6] = .9
+        self.assertEqual(phrase(),[high,low])
+
+    def test_continuous_harmonic_over_an_uncertain_cell(self):
+        low = dict(t=0,m=60,d=2,fx='pick',amount=2)
+        high = dict(low,t=3,m=72)
+        spec = np.full(50,72.)
+        freq = np.full(50,hz(60))
+        freq[30:45] = hz(72)
+        attacks = np.zeros(50)
+        def phrase():
+            return resolve_octave_splits([low,high],spec,(freq,np.ones(50)),attacks,1,.1)
+        self.assertEqual(phrase(),[low])
+        attacks[30] = 1.5
+        self.assertEqual(phrase(),[low,high])
+        attacks[30] = 0
+        freq[45:] = hz(72)
+        self.assertEqual(phrase(),[low,high])
 
     def test_lonely_cell_in_unstable_phrase(self):
         event = dict(m=75,t=2,d=1,fx='pick',amount=2)
