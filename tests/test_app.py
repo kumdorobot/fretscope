@@ -97,6 +97,80 @@ class SignalTests(unittest.TestCase):
         last['m'] = 42
         self.assertEqual(recover(),[first,last])
 
+    @staticmethod
+    def short_attacks(pitches, harmonics):
+        # At 125 BPM each 70 ms burst straddles two 120 ms cells.
+        # The fundamental is missing and neither cell has a majority.
+        t = np.arange(SR)/SR
+        audio = np.zeros_like(t)
+        frames = np.arange(101)/100
+        freq = np.zeros_like(frames)
+        for tick,midi in enumerate(pitches,2):
+            center = tick*.12
+            envelope = np.clip((.035-abs(t-center))/.01,0,1)
+            audio += envelope*sum(np.sin(2*np.pi*hz(midi)*t*h) for h in harmonics)/len(harmonics)
+            freq[abs(frames-center)<.035] = hz(midi)
+        return audio, (freq, .85*(freq>0))
+
+    def test_fast_notes_across_cell_boundaries(self):
+        audio, neural = self.short_attacks([57,62], [2,3,4])
+        notes = transcribe(audio,125,40,neural=neural)
+        self.assertEqual([(n['t'],pitch(n),n['d'],n['fx']) for n in notes],
+                         [(2,57,1,'pick'),(3,62,1,'pick')])
+        self.assertTrue(all(n['confidence']<.65 for n in notes))
+        # Three partials alone are insufficient. Keep the pitch floor
+        # and the earlier algorithm for comparisons.
+        self.assertEqual(transcribe(audio,125),[])
+        self.assertEqual(transcribe(audio,125,58,neural=neural),[])
+        original = transcribe(audio,125,40,neural=neural,mode='original')
+        self.assertFalse({57,62}.intersection(pitch(n) for n in original))
+
+    def test_fast_recovery_needs_a_distinct_run(self):
+        audio,_ = self.short_attacks([57,62], [3,4,5,6])
+        self.assertEqual([pitch(n) for n in transcribe(audio,125)],[57,62])
+        conflict = (np.full(101,440.),np.ones(101))
+        self.assertEqual(transcribe(audio,125,neural=conflict),[])
+        for pitches in ([57], [57,69]):
+            clip,_ = self.short_attacks(pitches, [3,4,5,6])
+            self.assertEqual(transcribe(clip,125),[])
+        # Never split a held note to make room for a pair of attacks.
+        held = dict(t=1,d=3,m=66,fx='pick',amount=2)
+        recovered = app.engine.recover_fast_notes([held],audio,52,.12,9,
+                                                  np.ones(101),.1,None)
+        self.assertEqual(recovered,[held])
+
+    def test_separated_run_needs_attacks_in_both_recordings(self):
+        # Separation removed the third harmonic. The two surviving
+        # even peaks on their own also fit a note an octave higher.
+        t = np.arange(round(.12*SR))/SR
+        def probe(midi, harmonics):
+            return sum(np.sin(2*np.pi*hz(midi)*h*t) for h in harmonics)/len(harmonics)
+
+        for pitches in ([54,56,58,60,62], [62,60,58,56,54]):
+            stem = np.concatenate([probe(m,[2,4]) for m in pitches])
+            mix = np.concatenate([probe(m,[2,3,4]) for m in pitches])
+            first = dict(t=0,d=1,m=pitches[0],fx='pick',amount=2)
+            last = dict(first,t=4,m=pitches[-1]+12)
+            events = [first,last]
+
+            def recover(audio=stem, full=mix, voiced=pitches[-1], quality=.4, low=52):
+                neural = np.full(61,hz(voiced)),np.ones(61)
+                return app.engine.continue_runs(events,audio,full,low,.12,np.ones(61),
+                                                .1,neural,{4:quality})
+
+            result = recover()
+            self.assertEqual([(n['t'],n['m']) for n in result],list(enumerate(pitches)))
+            self.assertTrue(all(n['recovered'] for n in result[1:]))
+            # A genuine jump or a confident upper note must stay high.
+            self.assertEqual(recover(voiced=last['m'])[-1],last)
+            self.assertEqual(recover(quality=.9)[-1],last)
+            self.assertEqual(recover(full=stem),events)
+            self.assertEqual(recover(low=59),events)
+            # Don't interpolate a scale step that is only in the mix.
+            missing = stem.copy()
+            missing[2*len(t):3*len(t)] = 0
+            self.assertEqual(recover(audio=missing),events)
+
     def test_overtone_vs_real_octave_jump(self):
         # Same loud high C in both clips. Only the first keeps the low C.
         t = np.arange(SR)/SR

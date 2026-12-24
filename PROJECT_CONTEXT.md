@@ -64,6 +64,10 @@ These observations come from one muddy, AI-generated electropop solo. The record
 
 **Full Neck listening check.** The early hand-reviewed ending suggested D-string 6 and G-string 8 as an optional octave. Its grid began about 354 ms earlier. Compare by timestamp. With the aligned settings above and only the floor changed to E2, the Take 5 stem has partials spaced about 104 Hz apart near 2:26.99, then 156 Hz apart near 2:27.34. Playable with Hybrid on CPU suggests A♭2 (low E 4, bar 14 ending) and E♭3 (A 6, bar 15). Both need review. Bass leakage is possible, and evidence for repeating the pair later is weaker. `recover_low_notes` only checks unoccupied cells. Preserve clear attacks, the chosen pitch floor and gaps with no persistent harmonic series.
 
+**Fast notes in bar 15.** Take 14 used the same start and tempo, end 2:29.505, E2, preferred fret 10 and Hybrid on the guitar stem. Beats 2–3 were empty. Near 2:27.9 the 311 Hz estimate straddles a grid line and neither cell alone is convincing. Take 15 recovered A♭3–E♭4–A♭3 on beat 2 and F3 on beat 3, but missed the rise after F. Peaks near 700, 872, 1047 and 1225 Hz suggest F3, while CREPE follows E♭3.
+
+**Rising line at 2:28.13–2:29.04.** Compare the mix and stem together. Separation weakened the 699 Hz peak under the 934 Hz peak, and the 880 and 1173 Hz pair is much stronger in the mix. With the Take 14 settings, check F3–A♭3–B♭3–C4–D4–E♭4. The A♭ after F is less certain. Near 2:28.81, CREPE briefly supports 312 Hz under the loud 1249 Hz peak. Check the final E♭ against the octave above. `continue_runs` looks for at least three consecutive attacks in both sources, accepts either direction and stops at the first unsupported step.
+
 For comparisons, hold the source, precise boundaries, BPM, low pitch and preferred fret fixed. Disable alignment when reusing an already aligned start. Loop at 50–75% and switch between mix, guitar and guide. Compare pitches, attacks and musical continuity. Total note count alone is a poor measure of accuracy.
 
 ## Persistence and safety

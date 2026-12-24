@@ -79,6 +79,8 @@ Playable also checks short, uncertain notes against the scales that fit the surr
 
 Use **Review next** to audition amber underlines. A note labeled **Scale correction** is a suggestion. Apply to accept it or change the fret. You can fill any gap in Edit mode. The fretboard scale menu only controls the display. To use the new analysis on a saved recording, create another Playable take.
 
+Short notes can fall across a sixteenth boundary and be hard to detect in either cell alone. Playable checks gaps for groups of harmonics that rise together at nearby boundaries. With **Demucs guitar**, it also compares the stem with the original mix to catch rising or falling runs where separation weakened some overtones. Recovered notes get amber underlines. Slow down the recording and compare both sources with the guide.
+
 If a solo drops onto the low strings, try **Lowest pitch → E2 · full neck** with **Playable** and **Demucs guitar**. The default E3 cutoff excludes the entire bottom octave, including E♭3. In Full Neck, FretScope checks gaps for evenly spaced overtones that can reveal a distorted low note. It needs at least two consecutive sixteenths of evidence. Hybrid also checks CREPE. Recovered notes get an amber underline because rhythm guitar or bass can produce the same pattern. Compare with the stem before accepting them.
 
 In Playable mode, a bend needs a rising pitch trace. A steady high E♭ on its own won’t produce a `21b23` marking. If a bend starts before the clip or the movement is obscured, you can add it by hand. A slide can also look like a bend, so check suggested techniques against the recording.

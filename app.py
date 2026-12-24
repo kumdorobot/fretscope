@@ -352,6 +352,9 @@ def analyze(key: str, body: Analysis):
         mono=raw[round(start*RATE):round(end*RATE)].mean(axis=1,dtype='f')/32768
         x=resample_poly(mono,160,441)
     stem=None
+    # Keep the aligned mix on the stem's clock. Separation can attenuate
+    # the odd harmonics that distinguish a note from its octave.
+    mix = x if body.source=='guitar' and body.mode=='playable' else None
     if body.source=='guitar':
         if info['stem'] and abs(info['start']-start)<.0001 and abs(info['end']-end)<.0001:
             stem=info['stem']
@@ -376,7 +379,7 @@ def analyze(key: str, body: Analysis):
                 raise HTTPException(422,'Failed to read CREPE results.') from exc
             fallback=True
     notes=[] if body.source=='blank' else engine.transcribe(
-        x,bpm,body.low,body.home,neural,mode=body.mode)
+        x,bpm,body.low,body.home,neural,mode=body.mode,mix=mix)
     info['mode'] = None if body.source=='blank' else body.mode
     info.update(alignment_ms=round(delay*1000), device=device, fallback=fallback,
                 detector='hybrid' if neural else 'spectral', low=body.low, home=body.home)

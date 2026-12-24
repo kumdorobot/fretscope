@@ -504,19 +504,22 @@ def repeated_attack(midi, frame, curve, strength, attacks, conflict, threshold, 
             and rebound > 1.5*np.mean(attacks[start:frame]))
 
 
-def low_partial_votes(clip, bins):
-    """Test for a series of strong, evenly spaced upper harmonics."""
-    frames = []
+def partial_strengths(clip, bins, *, first_bin=20):
+    """Keep only the requested harmonics and the local peak for each frame."""
+    frames, peaks = [], []
     for spec, _ in spectra(clip):
         clean = harmonic_peaks(spec)
-        peak = clean[:,20:500].max(axis=1)[:,None,None]  # ~80 Hz to 2 kHz
-        # Four consecutive partials include two odd ones. A loud octave
-        # alone cannot supply those. Require a dominant peak in the series
-        # so a faint background instrument cannot set the pitch.
-        groups = np.lib.stride_tricks.sliding_window_view(clean[:,bins],4,axis=2)
-        match = (groups.min(axis=3) > .20*peak) & (groups.max(axis=3) > .85*peak)
-        frames.append(match.any(axis=2))
-    return np.concatenate(frames)
+        peaks.append(clean[:,first_bin:500].max(axis=1))  # up to ~2 kHz
+        frames.append(clean[:,bins])
+    return np.concatenate(frames), np.concatenate(peaks)[:,None,None]
+
+
+def partial_matches(partials, peak, width):
+    # Consecutive partials include odd ones that a loud octave alone
+    # cannot supply. Require a dominant peak so a faint background
+    # instrument cannot set the pitch.
+    groups = np.lib.stride_tricks.sliding_window_view(partials,width,axis=2)
+    return (groups.min(axis=3) > .20*peak) & (groups.max(axis=3) > .85*peak)
 
 
 def recover_low_notes(events, samples, low, step, count, strength, silence, neural):
@@ -534,7 +537,8 @@ def recover_low_notes(events, samples, low, step, count, strength, silence, neur
             continue
         # Keep the same 10 ms clock when a gap begins between frames.
         a, b = round(start*step*100), round(end*step*100)
-        votes = low_partial_votes(samples[a*hop:b*hop], bins)
+        partials, peak = partial_strengths(samples[a*hop:b*hop], bins)
+        votes = partial_matches(partials, peak, 4).any(axis=2)
         candidates = []
         for t in range(start,end):
             i, j = round(t*step*100), round((t+1)*step*100)
@@ -569,7 +573,176 @@ def recover_low_notes(events, samples, low, step, count, strength, silence, neur
     return sorted(events+recovered, key=lambda n:n['t'])
 
 
-def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable'):
+def fast_partial_matches(values, peak, rising, width):
+    """Require the same series across the boundary for at least half a cell."""
+    match = partial_matches(values, peak, width)
+    mid = len(values)//2
+    across = match[mid-1] & match[mid] & (match.sum(axis=0) >= mid)
+    # Two partials in that series must rise together. A sustained chord
+    # can change its loudest partial without a new note being played.
+    groups = np.lib.stride_tricks.sliding_window_view(rising,width,axis=1)
+    return (across & (groups.sum(axis=2) >= 2)).any(axis=1)
+
+
+def recover_fast_notes(events, samples, low, step, count, strength, silence, neural):
+    """Look across grid boundaries for short runs missed by whole-cell voting."""
+    # Keep the bottom octave on the stricter sustained-note path. Seven
+    # partials fit below Nyquist even at high e fret 21.
+    pitches = np.arange(max(52,low), TOP_NOTE+1)
+    frequencies = hz(pitches)
+    bins = np.rint(frequencies[:,None]*np.arange(1,8)*4096/SR).astype(int)
+    hop = SR//100
+    radius = round(step*50)  # half a sixteenth in 10 ms frames
+    recovered = []
+    for prev, following in zip([None, *events], [*events, None]):
+        start = prev['t']+prev['d'] if prev else 0
+        end = following['t'] if following else count
+        if end-start < 2:
+            continue
+        # Include the preceding cell for the attack comparison and pad
+        # the edges by half an FFT window to avoid manufacturing onsets.
+        a = max(0,round(start*step*100)-2*radius-4)
+        b = round(end*step*100)+4
+        if not np.any(strength[a:b] >= silence):
+            continue
+        partials, peak = partial_strengths(samples[a*hop:b*hop], bins)
+        candidates = {}
+        for t in range(start,end):
+            center = round(t*step*100)
+            i, j = center-radius, center+radius
+            if i < radius or j > len(strength) or np.median(strength[i:j]) < silence:
+                continue
+            window = slice(i-a,j-a)
+            values, level = partials[window], peak[window]
+            # Compare with the preceding half-cell. Require a rise of
+            # about 5 dB and ignore changes in faint background peaks.
+            before = partials[i-a-radius:i-a].mean(axis=0)
+            now = values.mean(axis=0)
+            rising = (now > 1.8*before) & (now > .20*level.mean())
+            if not (rising.sum(axis=1) >= 2).any():
+                continue
+            # Hybrid can accept three when CREPE independently confirms
+            # the pitch for a quarter cell. Respect a clear disagreement.
+            good = fast_partial_matches(values, level, rising, 4)
+            if neural is not None:
+                freq, confidence = neural
+                near = abs(freq[i:j,None]/frequencies-1) < .03
+                confirmed = (near & (confidence[i:j,None] >= .25)).sum(axis=0) >= radius/2
+                disputed = (~near & (confidence[i:j,None] >= .65)).sum(axis=0) >= radius
+                good |= confirmed & fast_partial_matches(values, level, rising, 3)
+                good &= ~disputed
+            if good.sum()!=1:
+                continue
+            midi = int(pitches[good][0])
+            if t==start and prev and prev['m']==midi:
+                continue
+            if t==end-1 and following and following['m']==midi:
+                continue
+            candidates[t] = midi
+        # Require another distinct pitch within an eighth note. Neither
+        # an isolated hit nor alternating octaves establish a fast run.
+        for t, midi in candidates.items():
+            if any(u in candidates and (candidates[u]-midi)%12 for u in (t-2,t-1,t+1,t+2)):
+                recovered.append(dict(t=t,d=1,m=midi,fx='pick',amount=2,recovered=True))
+    return sorted(events+recovered, key=lambda n:n['t'])
+
+
+def shared_attack(stem, mix, before, cell):
+    """Find a missing fundamental when separation weakens some harmonics."""
+    def evidence(track):
+        partials, peak = track
+        now = partials[cell].mean(axis=0)
+        # About 3 dB above the preceding cell in both recordings. The
+        # series in the mix must also include an odd harmonic, which
+        # rules out inferring a low pitch from an octave alone.
+        return now / max(1e-8,peak[cell].mean()), now > 1.4*partials[before].mean(axis=0)
+
+    guitar, picked = evidence(stem)
+    full, rising = evidence(mix)
+    # Bins are harmonics 2 through 6. Allow a weaker third peak in
+    # the mix but require two of them to rise in the guitar as well.
+    present = full > .12
+    shared = present & (guitar > .12) & picked & rising
+    good = ((shared.sum(axis=1) >= 2) & (present.sum(axis=1) >= 3)
+            & present[:,1::2].any(axis=1) & (full.max(axis=1) > .55))
+    if not good.any():
+        return None
+    # Prefer the series that explains the most energy in the mix.
+    # Weight lower harmonics more and leave close calls unresolved.
+    scores = good * (full / np.sqrt(np.arange(2,7))).sum(axis=1)
+    best = scores.argmax()
+    if np.count_nonzero(scores > .9*scores[best]) == 1:
+        return int(best)
+
+
+def lower_run_octave(note, neural, support, step):
+    """Check for a short, uncertain octave jump at the end of a run."""
+    t,d = note['t'],note['d']
+    if (neural is None or note['fx']!='pick' or note.get('recovered') or note.get('corrected')
+            or d*step > .3 or any(support[u] >= .65 for u in range(t,t+d))):
+        return False
+    i,j = round(t*step*100),round((t+d)*step*100)
+    freq, quality = (v[i:j] for v in neural)
+    near = abs(freq/hz(note['m']-12)-1) < .03
+    high = abs(freq/hz(note['m'])-1) < .03
+    # Require 40 ms of independent support for the lower pitch. Even a
+    # brief voiced estimate of the upper one can indicate a real jump.
+    return (near & (quality >= .45)).sum() >= 4 and not (high & (quality >= .25)).any()
+
+
+def continue_runs(events, samples, mix, low, step, strength, silence, neural, support):
+    """Check for a stepwise line through a gap in a separated guitar take."""
+    pitches = np.arange(max(low,52),TOP_NOTE+1)
+    bins = np.rint(hz(pitches)[:,None]*np.arange(2,7)*4096/SR).astype(int)
+    hop = SR//100
+    frames = min(len(samples),len(mix))//hop
+    result = []
+    for following in events:
+        prev = result[-1] if result else None
+        end = following['t']
+        if not prev or prev['fx']!='pick' or end-(prev['t']+prev['d']) < 3:
+            result.append(following)
+            continue
+        start = prev['t']+prev['d']
+        a = max(0,round((start-1)*step*100)-4)
+        b = round((end+1)*step*100)+4
+        # Normalize above ~215 Hz so kick and bass in the full
+        # recording don't drown out the guitar's upper partials.
+        tracks = [partial_strengths(y[a*hop:b*hop],bins,first_bin=55)
+                  for y in (samples,mix)]
+
+        def candidate(t):
+            i,j,k = [round(u*step*100) for u in (t-1,t,t+1)]
+            if k > frames or np.median(strength[j:k]) < silence:
+                return None
+            index = shared_attack(*tracks,slice(i-a,j-a),slice(j-a,k-a))
+            return int(pitches[index]) if index is not None else None
+
+        run = []
+        last = prev['m']
+        direction = 0
+        # Select each pitch independently before testing continuity.
+        # Never interpolate a missing step or impose a particular scale.
+        for t in range(start,end):
+            midi = candidate(t)
+            if (midi is None or not 1 <= abs(midi-last) <= 3
+                    or (midi-last)*direction < 0):
+                break
+            run.append(dict(t=t,m=midi,d=1,fx='pick',amount=2,recovered=True))
+            direction, last = midi-last, midi
+        if len(run) >= 3:
+            result.extend(run)
+            # Only revisit the following octave if it would continue the
+            # run within an eighth note and both recordings support it.
+            lower = following['m']-12
+            if (end-run[-1]['t'] <= 2 and 0 < (lower-last)*np.sign(direction) <= 3
+                    and lower_run_octave(following, neural, support, step) and candidate(end)==lower):
+                following = dict(following,m=lower,recovered=True)
+        result.append(following)
+    return result
+
+
+def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable', mix=None):
     """Pick the most persistent pitch in each cell, then join sustained cells."""
     playable = mode == 'playable'
     spectral, strength, attacks = track(samples, low, playable)
@@ -658,11 +831,14 @@ def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable'):
             events = resolve_octave_splits(events, spectral, neural, attacks, threshold, step)
         if low < 52:
             events = recover_low_notes(events, samples, low, step, count, strength, silence, neural)
+        events = recover_fast_notes(events, samples, low, step, count, strength, silence, neural)
+        if mix is not None:
+            events = continue_runs(events, samples, mix, low, step, strength, silence, neural, support)
     notes = positions(events, home, playable=playable)
     for j, n in enumerate(notes):
         if events[j].get('recovered'):
-            # The lead contour belongs to the upper partials. Do not use
-            # it to invent a technique or confidence for the lower note.
+            # The lead contour can belong to the upper partials. Do not
+            # use it to infer a technique for a recovered note.
             n['confidence'] = .5
             continue
         a, b = round(n['t']*step*100), round((n['t']+n['d'])*step*100)
