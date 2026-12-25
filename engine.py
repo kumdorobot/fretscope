@@ -625,6 +625,87 @@ def partial_matches(partials, peak, width):
     return (groups.min(axis=3) > .20*peak) & (groups.max(axis=3) > .85*peak)
 
 
+def harmonic_attack(samples, mix, midi, tick, step, *, repeat):
+    """Look for a fresh rise in the same harmonics in both recordings."""
+    # A sixteenth can start a little late. Find a trough within 20 ms
+    # of the grid and allow most of the cell for the note to ring out.
+    a, b = round(tick*step*100), round((tick+1)*step*100)
+    radius = min(2, round((b-a)*.2))
+    start = a-round((b-a)*.5)
+    end = a+round((b-a)*.7)
+    hop = SR//100
+    if start<0 or b*hop>min(len(samples),len(mix)):
+        return False
+    bins = np.rint(hz(midi)*np.arange(1,7)*4096/SR).astype(int)
+    # Pad by half an FFT window to avoid creating a dip at the cut.
+    offset = max(0,start-4)
+    shared = np.ones(len(bins), dtype=bool)
+    for track in (samples, mix):
+        parts, peak = partial_strengths(track[offset*hop:(b+4)*hop], bins, first_bin=55)
+        level = peak[a-offset:b-offset].mean()
+        parts = parts[start-offset:end-offset]
+        energy = parts.sum(axis=1)
+        center = a-start
+        dip = center-radius + energy[center-radius:center+radius+1].argmin()
+        high = dip+1 + energy[dip+1:].argmax()
+        # A repeat needs a dip as well as a rebound of at least 3 dB.
+        # Require substantial energy relative to the local lead so that
+        # faint backing pulses cannot chop up a sustained note.
+        if repeat and energy[dip]>=.95*energy[:dip].max():
+            return False
+        if energy[dip]>=.7*energy[high] or energy[high]-energy[dip]<.8*level:
+            return False
+        shared &= parts[high]-parts[dip] > .10*level
+    return shared.sum()>=2
+
+
+def recover_repeated_picks(events, candidates, samples, mix, spectral, neural, step):
+    """Revisit quiet sixteenths in runs of repeated picking."""
+    repeats = {}
+    for n in events:
+        if n['fx']!='pick' or n['m']<52:
+            continue
+        for t in range(n['t']+1,n['t']+n['d']):
+            if harmonic_attack(samples,mix,n['m'],t,step,repeat=True):
+                repeats[t] = n['m']
+    # Two consecutive reattacks establish a run. Extend it in both
+    # directions across up to a beat, even if the detectors disagree on
+    # the octave. Keep the original register of each accepted note.
+    runs = set()
+    for t in repeats:
+        if repeats.get(t-1)==repeats[t]:
+            runs.update((t-1,t))
+    if not runs:
+        return events
+    for ticks in (repeats, reversed(repeats)):
+        for t in ticks:
+            if any(u in runs and (repeats[t]-repeats[u])%12==0 for u in range(t-4,t+5)):
+                runs.add(t)
+
+    result = []
+    for n in events:
+        start, end = n['t'], n['t']+n['d']
+        # The scale check may have rejected a brief note between two
+        # picks. Keep its original pitch only with at least 40 ms of
+        # detector agreement plus an independent attack in both sources.
+        t = start-1
+        if (neural is not None and result and t in candidates and n['fx']=='pick'
+                and result[-1]['fx']=='pick' and result[-1]['t']+result[-1]['d']==t
+                and any(u in runs for u in range(t-4,t+5))):
+            m = candidates[t]['m']
+            a, b = round(t*step*100), round(start*step*100)
+            freq, quality = (v[a:b] for v in neural)
+            agree = (abs(spectral[a:b]-m)<.65) & (abs(freq/hz(m)-1)<.03) & (quality>=.5)
+            if np.count_nonzero(agree)>=4 and harmonic_attack(samples,mix,m,t,step,repeat=False):
+                result.append(dict(candidates[t],recovered=True))
+        result.append(n)
+        for t in range(start+1,end):
+            if t in runs:
+                result[-1] = dict(result[-1],d=t-result[-1]['t'])
+                result.append(dict(n,t=t,d=end-t,recovered=True))
+    return result
+
+
 def resolve_register_dips(events, samples, spectral, neural, attacks, threshold, step):
     """Check isolated octave dips where the neural and spectral tracks disagree."""
     result = events.copy()
@@ -984,12 +1065,15 @@ def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable', m
             continue
         events.append(dict(m=midi,t=i,d=1,fx='pick',amount=2))
     if playable:
-        events = playable_phrase(events, curve, chatter, attacks, threshold, step)
-        events = resolve_pitches(events, support, curve, strength, step, low)
+        phrase = playable_phrase(events, curve, chatter, attacks, threshold, step)
+        events = resolve_pitches(phrase, support, curve, strength, step, low)
         if neural is not None:
             events = resolve_octave_splits(events, spectral, neural, attacks, threshold, step,
                                            samples=samples)
             events = resolve_register_dips(events, samples, spectral, neural, attacks, threshold, step)
+        if mix is not None:
+            candidates = {n['t']:n for n in phrase if n['d']==1 and n['fx']=='pick' and n['m']>=52}
+            events = recover_repeated_picks(events, candidates, samples, mix, spectral, neural, step)
         if low < 52:
             events = recover_low_notes(events, samples, low, step, count, strength, silence, neural)
         events = recover_fast_notes(events, samples, low, step, count, strength, silence, neural)

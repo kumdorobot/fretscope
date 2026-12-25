@@ -325,6 +325,56 @@ class SignalTests(unittest.TestCase):
         attacks[40] = 2.
         self.assertEqual([n['t'] for n in notes()],[0,4])
 
+    @staticmethod
+    def picked_tone(midi, ticks, *, harmonics=(1,2,3)):
+        # Smooth 19 ms dips and recoveries under a sustained tone.
+        t = np.arange(SR)/SR
+        tone = sum(np.sin(2*np.pi*hz(midi)*t*h) for h in harmonics)/len(harmonics)
+        for tick in ticks:
+            tone *= 1-.95*np.exp(-((t-tick*.125)/.019)**2)
+        return tone
+
+    def test_quiet_repeated_picks_need_a_run_in_both_sources(self):
+        # The broadband attack detector sees no peaks. Only the narrow
+        # band around the lead and its harmonics pulses on the grid.
+        def phrase(audio, mix, mode='playable'):
+            track = np.full(101,69.), np.ones(101), np.zeros(101)
+            with patch.object(app.engine,'track',return_value=track):
+                return transcribe(audio,120,mix=mix,mode=mode)
+
+        audio = self.picked_tone(69,[1,2,3,5])
+        notes = phrase(audio,.6*audio)
+        self.assertEqual([(n['t'],n['d']) for n in notes],[(0,1),(1,1),(2,1),(3,2),(5,3)])
+        self.assertTrue(all(pitch(n)==69 and n['confidence']<.65 for n in notes[1:]))
+        # No extra notes for an isolated dip, a single fluctuating
+        # harmonic, or pulses introduced by separation alone.
+        for other in (self.picked_tone(69,[]), self.picked_tone(69,[2]),
+                      self.picked_tone(69,[1,2,3,5],harmonics=(1,))):
+            self.assertEqual(len(phrase(audio,other)),1)
+        self.assertEqual(len(phrase(audio,None)),1)
+        self.assertEqual(len(phrase(audio,audio,'original')),1)
+
+    def test_pitch_in_repeated_run_needs_confirmation(self):
+        held = dict(t=0,m=72,d=3,fx='pick',amount=2)
+        short = dict(held,t=3,m=67,d=1)
+        events = [held,dict(held,t=4,d=4)]
+        audio = self.picked_tone(72,[1,2])
+        audio[3*SR//8:4*SR//8] = self.picked_tone(67,[3])[3*SR//8:4*SR//8]
+        spectral = np.full(101,72.)
+        spectral[40:46] = 67
+        neural = hz(spectral), np.ones(101)
+        def recover(frames, candidates):
+            return app.engine.recover_repeated_picks(
+                events,candidates,audio,audio,spectral,frames,.125)
+
+        notes = recover(neural,{3:short})
+        self.assertEqual(notes[3],dict(short,recovered=True))
+        self.assertEqual(notes[-1],events[-1])
+        self.assertEqual(events[0]['d'],3)
+        for frames,candidates in ((None,{3:short}), (neural,{}),
+                                  ((np.full(101,hz(72)),np.ones(101)),{3:short})):
+            self.assertNotIn(3,[n['t'] for n in recover(frames,candidates)])
+
     def test_late_lower_pitch_confirmation(self):
         high = dict(t=0,m=76,d=1,fx='pick',amount=2)
         low = dict(high,t=1,m=64)
