@@ -75,6 +75,8 @@ Under **Select region**, choose **Mode** independently of **Input** and **Pitch*
 
 When several strings can play the same pitch, Playable favors keeping a run in one of the five pentatonic boxes. For example, with F and E♭ on high e at frets 13 and 11, you can play C on B at fret 13 and keep your hand in place. In a lower position, high e at fret 8 may be easier. Preferred fret helps choose between positions. Longer gaps make a shift easier, and notes outside the box can still be played.
 
+For picked arpeggios, Playable looks for a small barre near your preferred fret. For example, you can hold D, G and B at fret 8 and pick the three notes of an E♭ major triad. When a melody rocks back and forth by a third, Playable also considers holding the two notes on adjacent strings. These suggestions use pitches already detected in the recording.
+
 Playable also checks short, uncertain notes against the scales that fit the surrounding bars. It can move a note by one semitone when the likely scales agree and the audio supports that pitch. Clear chromatic notes, sustained notes, bends, releases and trills keep their pitches. When the evidence is too weak, the cell stays empty and later notes keep their timing.
 
 Use **Review next** to audition amber underlines. A note labeled **Scale correction** is a suggestion. Apply to accept it or change the fret. You can fill any gap in Edit mode. The fretboard scale menu only controls the display. To use the new analysis on a saved recording, create another Playable take.

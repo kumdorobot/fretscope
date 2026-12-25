@@ -13,7 +13,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 import app
-from engine import (SR, combine_pitch, grid_delay, guide, hz, pitch, pitch_ramp,
+from engine import (SR, combine_pitch, grid_delay, guide, hz, picking_targets, pitch, pitch_ramp,
                     playable_phrase, positions, resolve_octave_splits, resolve_pitches,
                     transcribe)
 
@@ -379,6 +379,42 @@ class SignalTests(unittest.TestCase):
         self.assertEqual([pitch(n) for n in notes],melody)
         self.assertTrue(all(8<=n['f']<=11 for n in notes))
         self.assertEqual([(n['s'],n['f']) for n in notes if pitch(n)==72],[(0,8),(0,8)])
+
+    def test_picked_triad_after_register_drop(self):
+        # The high pickup makes the old path stay up the neck. A mini-barre
+        # lets the next four picks ring and leaves the upper neighbour in reach.
+        for fret in (4, 9, 13):
+            events = [dict(t=5+2*i,d=2,m=base+fret,fx='pick',amount=2)
+                      for i,base in enumerate((71,50,55,59,50,57,55))]
+            notes = positions(events, home=fret+2, playable=True)
+            self.assertEqual([(n['s'],n['f']-fret) for n in notes],
+                             [(0,7),(3,0),(2,0),(1,0),(3,0),(2,2),(2,0)])
+            self.assertEqual([(n['t'],n['d'],pitch(n)) for n in notes],
+                             [(e['t'],e['d'],e['m']) for e in events])
+            original = positions(events, home=fret+2)
+            self.assertEqual(original[1]['s'],4)
+            higher = positions(events, home=fret+6, playable=True)
+            self.assertEqual(higher[1]['s'],4)
+
+    def test_minor_barre_and_alternating_thirds(self):
+        # Descending minor inversion on the top strings, then a third
+        # alternating around a passing tone on the middle strings.
+        events = [dict(t=i*2,d=2,m=m,fx='pick',amount=2)
+                  for i,m in enumerate((74,69,65,74,61,64,61,62,64,61,64))]
+        notes = positions(events, home=12, playable=True)
+        self.assertEqual([(n['s'],n['f']) for n in notes],
+                         [(0,10),(1,10),(2,10),(0,10),(3,11),(2,9),
+                          (3,11),(3,12),(2,9),(3,11),(2,9)])
+
+    def test_grip_evidence_needs_connected_picks(self):
+        events = [dict(t=i*2,d=2,m=m,fx='pick',amount=2)
+                  for i,m in enumerate((60,65,69))]
+        self.assertTrue(picking_targets(events,12))
+        for change in (dict(d=1),dict(fx='trill'),dict(fx='bend'),dict(m=64)):
+            altered = [events[0],dict(events[1],**change),events[2]]
+            self.assertFalse(picking_targets(altered,12))
+        fast = [dict(t=i,d=1,m=m,fx='pick',amount=2) for i,m in enumerate((61,64,61))]
+        self.assertFalse(picking_targets(fast,12))
 
     def test_guide(self):
         demo=json.loads((app.ROOT/'demo/solo.json').read_text())

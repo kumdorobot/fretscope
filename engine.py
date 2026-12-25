@@ -91,6 +91,60 @@ def hand_positions(string, fret, extra):
                 yield anchor, shape, 0 if inside else .4
 
 
+HOME_WEIGHT = .21
+
+
+def picking_targets(events, home):
+    """Suggest local fret preferences for shapes that can stay under the fingers."""
+    targets = {}
+    for i in range(len(events)-2):
+        first, middle, last = events[i:i+3]
+        # Look for connected picks at most a beat apart. A rest or a
+        # technique can mean the hand is doing something quite different.
+        if any(n['fx']!='pick' for n in (first, middle, last)):
+            continue
+        if any(a['d']>4 or a['t']+a['d']!=b['t'] for a,b in ((first,middle), (middle,last))):
+            continue
+        pitches = sorted({first['m'], middle['m'], last['m']}, reverse=True)
+        span = pitches[0]-pitches[-1]
+        # Major and minor triads spanning a major sixth can form a small
+        # barre across D-G-B or G-B-e. For a third picked back and forth,
+        # try holding both notes on adjacent strings. Leave rapid one-cell
+        # alternations to the usual run scoring.
+        if len(pitches)==3 and span==9:
+            reach = 0
+        elif first['m']==last['m'] and span in (3,4) and last['t']-first['t']>2:
+            reach = 2
+        else:
+            continue
+        options = []
+        for s in range(len(TUNING)-len(pitches)+1):
+            frets = [m-TUNING[s+j] for j,m in enumerate(pitches)]
+            # A grip farther than a hand span from the user's preference
+            # shouldn't pull the whole phrase to the other end of the neck.
+            if max(frets)-min(frets) <= reach and all(
+                    0 <= f <= MAX_FRET and abs(f-home) <= 3 for f in frets):
+                options.append(frets)
+        if not options:
+            continue
+        best = min(options, key=lambda fs: sum(abs(f-home) for f in fs))
+        grip = dict(zip(pitches,best))
+        # A specific finger placement carries more weight than the normal
+        # home fret. Keep nearby passing tones centered on the same hand
+        # for up to a beat, without overriding another recognized grip.
+        for j in range(i, i+3):
+            targets[j] = (grip[events[j]['m']], .35)
+        center = sum(best)/len(best)
+        for side in (range(i-1,-1,-1), range(i+3,len(events))):
+            for j in side:
+                n = events[j]
+                gap = first['t']-n['t']-n['d'] if j<i else n['t']-last['t']-last['d']
+                if gap >= 4 or n['fx']!='pick':
+                    break
+                targets.setdefault(j, (center, HOME_WEIGHT))
+    return targets
+
+
 def positions(events, home=10, *, playable=False):
     """Dynamic programming keeps a locally easy note from causing a huge jump.
 
@@ -99,10 +153,12 @@ def positions(events, home=10, *, playable=False):
     """
     if not events:
         return []
+    targets = picking_targets(events, home) if playable else {}
     paths = []
     previous = []
     for i, ev in enumerate(events):
         choices = []
+        target, weight = targets.get(i, (home, HOME_WEIGHT))
         extra = ev['amount'] if ev['fx']=='trill' else 0
         ticks = ev['t']-events[i-1]['t'] if i else 1
         fast = playable and ticks == 1
@@ -110,7 +166,7 @@ def positions(events, home=10, *, playable=False):
             fret = min(ev['m'], TOP_NOTE) - base
             if not 0 <= fret <= MAX_FRET-extra:
                 continue
-            cost = .21*abs(fret-home) + .6*max(0, fret-19)
+            cost = weight*abs(fret-target) + .6*max(0, fret-19)
             # Score the string crossing once per previous path. A fast skip
             # still costs extra, but can save a whole hand shift.
             moves = [(price + .35*abs(s-string) + .19*abs(f-fret)
