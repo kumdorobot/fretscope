@@ -162,6 +162,13 @@ def positions(events, home=10, *, playable=False):
         extra = ev['amount'] if ev['fx']=='trill' else 0
         ticks = ev['t']-events[i-1]['t'] if i else 1
         fast = playable and ticks == 1
+        # Use a rest to arrive at a picked shape in one move. Otherwise
+        # splitting a large shift across its first two notes looks cheaper.
+        rest = max(0,ticks-events[i-1]['d']) if i and weight>HOME_WEIGHT else 0
+        shift_cost = 1.1/(1+rest)
+        # A continuous glide is easier to play on one string. Allow a
+        # crossing if keeping it would force a large shift elsewhere.
+        sliding = playable and i and ev.get('slide_from') == events[i-1]['m']
         for string, base in enumerate(TUNING):
             fret = min(ev['m'], TOP_NOTE) - base
             if not 0 <= fret <= MAX_FRET-extra:
@@ -171,7 +178,8 @@ def positions(events, home=10, *, playable=False):
             # still costs extra, but can save a whole hand shift.
             moves = [(price + .35*abs(s-string) + .19*abs(f-fret)
                       + (.5*max(0, abs(s-string)-1) if fast else 0)
-                      + 1.1*max(0, abs(f-fret)-3), a, b, j)
+                      + (2 if sliding and s!=string else 0)
+                      + shift_cost*max(0, abs(f-fret)-3), a, b, j)
                      for j, (s, f, price, _, a, b) in enumerate(previous)]
             hands = hand_positions(string, fret, extra) if playable else [(0, None, 0)]
             for anchor, shape, penalty in hands:
@@ -465,6 +473,16 @@ def resolve_pitches(events, support, curve, strength, step, low):
             return np.average(np.maximum(0,1-abs(pitches-target)),weights=weights)
 
         direct = evidence(midi)
+        # A slide can spend half the cell in transit. Check the whole
+        # descent from the preceding pick and require a settled endpoint
+        # for 30 ms before discarding or rounding a short target note.
+        prev = result[-1] if result else None
+        if (prev and prev['fx']=='pick' and prev['t']+prev['d']==t
+                and 2 <= prev['m']-midi <= 4 and len(pitches)>=3
+                and np.all((abs(pitches[-3:]-midi)<.35) & (weights[-3:]>0))
+                and pitch_ramp(curve[region.start-2:region.stop],prev['m'],midi)):
+            result.append(dict(ev,slide_from=prev['m']))
+            continue
         if direct >= .65:
             result.append(ev)  # Preserve clearly played chromatic notes.
             continue
@@ -487,7 +505,29 @@ def resolve_pitches(events, support, curve, strength, step, low):
     return result
 
 
-def resolve_octave_splits(events, spectral, neural, attacks, threshold, step):
+def ringing_fundamental(samples, spectral, midi, quality, a, b, lower):
+    """Did a short upper peak interrupt a continuous lower note?"""
+    # The spectral winner must start low and return there near the end.
+    # Require CREPE to confirm that return for 30 ms, and veto even a
+    # brief voiced estimate of the octave above.
+    if np.any(abs(spectral[a-4:a]-lower)>.65):
+        return False
+    voiced = quality[a:b]>=.25
+    if np.any(voiced & (abs(midi[a:b]-lower-12)<.65)):
+        return False
+    back = voiced & (abs(midi[a:b]-lower)<.65) & (abs(spectral[a:b]-lower)<.65)
+    if np.count_nonzero(back[-8:])<3:
+        return False
+    # The lower peak must persist *during* the upper pitch too. Exclude
+    # a real leap followed by a return, even if the second pick was soft.
+    hop = SR//100
+    bins = np.rint(hz(lower)*np.arange(1,3)*4096/SR).astype(int)
+    partials, _ = partial_strengths(samples[a*hop:b*hop],bins)
+    base, octave = partials[:b-a].T
+    return np.mean((octave>0) & (base>.15*octave)) >= .85
+
+
+def resolve_octave_splits(events, spectral, neural, attacks, threshold, step, *, samples=None):
     """Check whether an apparent octave switch has a separate attack."""
     frequency, periodicity = neural
     midi = 69 + 12*np.log2(np.maximum(frequency, 1)/440)
@@ -502,13 +542,20 @@ def resolve_octave_splits(events, spectral, neural, attacks, threshold, step):
         gap = ev['t'] - (prev['t']+prev['d'])
         a = round(ev['t']*step*100)
         b = round((ev['t']+ev['d'])*step*100)
-        # A single partial must continue across the boundary. Preserve a
-        # picked octave, a longer break, or a real change of spectral pitch.
-        if (gap > 1 or a < 5 or max(attacks[a-2:a+3]) >= threshold
-                or np.any(abs(spectral[a-5:a+5]-upper) > .75)):
+        if gap > 1 or a < 5 or max(attacks[a-2:a+3]) >= threshold:
             result.append(ev)
             continue
         lower = upper-12
+        if (samples is not None and gap==0 and ev['m']==upper and ev['d']*step<=.3
+                and prev['d']+ev['d']<=64
+                and ringing_fundamental(samples,spectral,midi,periodicity,a,b,lower)):
+            result[-1] = dict(prev,d=prev['d']+ev['d'],recovered=True)
+            continue
+        # For the remaining cases a single upper partial must continue
+        # across the boundary, even when the neural estimate changes.
+        if np.any(abs(spectral[a-5:a+5]-upper) > .75):
+            result.append(ev)
+            continue
         if gap==0 and prev['m']==upper and prev['d']==1 and ev['d']<64:
             # CREPE can lock on late. Join the first cell only when it
             # already tracks the lower pitch near the boundary, never backs
@@ -576,6 +623,62 @@ def partial_matches(partials, peak, width):
     # instrument cannot set the pitch.
     groups = np.lib.stride_tricks.sliding_window_view(partials,width,axis=2)
     return (groups.min(axis=3) > .20*peak) & (groups.max(axis=3) > .85*peak)
+
+
+def resolve_register_dips(events, samples, spectral, neural, attacks, threshold, step):
+    """Check isolated octave dips where the neural and spectral tracks disagree."""
+    result = events.copy()
+    for i in range(1,len(events)-1):
+        prev, note, following = events[i-1:i+2]
+        t, d, low = note['t'], note['d'], note['m']
+        # Only revisit isolated dips bracketed by the same lead register.
+        # Leave short attacks and sustained changes of register alone.
+        if (note['fx']!='pick' or note.get('recovered') or low+12>TOP_NOTE
+                or not .15 <= d*step <= .6 or d<2
+                or t-prev['t']-prev['d']>2 or following['t']-t-d>2
+                or any(abs(n['m']-(low+12))>7 for n in (prev,following))):
+            continue
+        a, b = round(t*step*100), round((t+d)*step*100)
+        freq, quality = (v[a:b] for v in neural)
+        # CREPE can follow a quieter instrument in the same pitch class.
+        # Require simultaneous disagreement for most of the note.
+        bass = (abs(freq/hz(low)-1)<.03) & (quality>=.5)
+        distance = spectral[a:b]-low
+        single_octave = np.count_nonzero(bass & (abs(distance-12)<.65)) >= .6*(b-a)
+        if single_octave:
+            # Both neighbours should stay high. Look just before the
+            # disputed onset for 40 ms of the upper pitch in both tracks.
+            # Without that lead-in a real low note can look identical.
+            before = slice(max(0,a-round(step*100)),a)
+            high = (abs(neural[0][before]/hz(low+12)-1)<.03) & (neural[1][before]>=.5)
+            if (min(prev['m'],following['m'])<=low+12
+                    or max(attacks[a-2:a+3])>=threshold
+                    or np.count_nonzero(high & (abs(spectral[before]-low-12)<.65))<4):
+                continue
+        elif (np.count_nonzero(bass & (abs(distance-24)<.65)) < .6*(b-a)
+              or any(abs(n['m']-(low+12))>4 for n in (prev,following))):
+            continue
+        bins = np.rint(hz(low)*np.arange(1,12)*4096/SR).astype(int)
+        hop = SR//100
+        partials, peak = partial_strengths(samples[a*hop:b*hop],bins)
+        levels = partials.mean(axis=0)
+        floor = .20*peak.mean()
+        if single_octave:
+            # The preceding fifth can ring over the third harmonic.
+            # Require the upper note's first three harmonics, with a
+            # weak lower fundamental and no strong higher odd partials.
+            third_limit = .5*peak.mean() if prev['m']==low+19 else floor
+            supported = (levels[1:6:2].min()>floor and levels[0]<floor
+                         and levels[2]<third_limit and levels[4::2].max()<floor)
+        else:
+            # Harmonics 4,6,8,10 of the bass are 2–5 of the middle note.
+            # Require all four, including both odd ones the upper pitch
+            # cannot produce. Protect a strong bass or its own odd series.
+            supported = (levels[3::2].min()>floor and levels[2::2].max()<floor
+                         and levels[0]<.5*peak.mean())
+        if supported:
+            result[i] = dict(note,m=low+12,recovered=True)
+    return result
 
 
 def recover_low_notes(events, samples, low, step, count, strength, silence, neural):
@@ -884,7 +987,9 @@ def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable', m
         events = playable_phrase(events, curve, chatter, attacks, threshold, step)
         events = resolve_pitches(events, support, curve, strength, step, low)
         if neural is not None:
-            events = resolve_octave_splits(events, spectral, neural, attacks, threshold, step)
+            events = resolve_octave_splits(events, spectral, neural, attacks, threshold, step,
+                                           samples=samples)
+            events = resolve_register_dips(events, samples, spectral, neural, attacks, threshold, step)
         if low < 52:
             events = recover_low_notes(events, samples, low, step, count, strength, silence, neural)
         events = recover_fast_notes(events, samples, low, step, count, strength, silence, neural)
@@ -923,6 +1028,10 @@ def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable', m
             continue
         prev=notes[j-1]
         if prev['s']!=n['s'] or prev['t']+prev['d']!=n['t']:
+            continue
+        if events[j].get('slide_from')==pitch(prev):
+            n['fx']='slide'
+            n['confidence']=min(n['confidence'],.64)
             continue
         change=n['f']-prev['f']
         if not change or max(attacks[max(0,a-2):a+3]) >= threshold*.83:

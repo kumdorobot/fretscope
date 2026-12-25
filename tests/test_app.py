@@ -269,6 +269,38 @@ class SignalTests(unittest.TestCase):
         self.assertEqual((n['fx'],pitch(n)),('trill',72))
         self.assertLessEqual(n['f']+n['amount'],21)
 
+    def test_slide_into_two_octave_disagreement(self):
+        # Simulate the two detectors on a short descent. The second
+        # note spends most of its cell moving. On the third note CREPE
+        # follows the bass while the spectral detector follows an overtone.
+        def phrase(low=49, bass=.2, partials=(4,6,8,10), tail=8, quality=.9,
+                   octaves=2, mode='playable'):
+            t = np.arange(11*SR//10)/SR
+            phase = 2*np.pi*hz(low)*t
+            audio = bass*np.sin(phase) + sum((1 if h==8 else .45)*np.sin(h*phase)
+                                             for h in partials)
+            trace = np.repeat([16,0,0,tail],[30,10,40,31]).astype(float)
+            trace[30:40] = [16,15.65,15.2,14.9,14.6,14.45,14.2,14,14,14]
+            trace += low
+            neural = hz(trace),np.full(111,quality)
+            trace[40:80] += 12*octaves
+            with patch.object(app.engine,'track',return_value=(trace,np.ones(111),np.zeros(111))):
+                return transcribe(audio,150,40,neural=neural,mode=mode)
+
+        for low in (49,53):
+            notes = phrase(low)
+            self.assertEqual([(n['t'],n['d'],pitch(n)-low) for n in notes],
+                             [(0,3,16),(3,1,14),(4,4,12),(8,3,8)])
+            self.assertEqual(notes[1]['fx'],'slide')
+            self.assertEqual(notes[0]['s'],notes[1]['s'])
+            self.assertTrue(all(n['confidence']<.65 for n in notes[1:3]))
+        # Protect a real low fundamental or odd harmonic, a series with
+        # no middle register evidence, and a phrase that stays low.
+        for options in (dict(bass=.7),dict(partials=(4,5,6,8,10)),dict(partials=(4,8)),
+                        dict(tail=3),dict(quality=.4),dict(octaves=1),dict(mode='original')):
+            with self.subTest(**options):
+                self.assertEqual(pitch(next(n for n in phrase(**options) if n['t']==4)),49)
+
     def test_repeated_pick_needs_a_distinct_attack(self):
         # One steady note. Flux stays high for two cells, while the only
         # real re-pick is a softer transient just after a dip in strength.
@@ -309,6 +341,59 @@ class SignalTests(unittest.TestCase):
         freq[:6] = hz(76)
         quality[:6] = .9
         self.assertEqual(phrase(),[high,low])
+
+    def test_neural_drop_under_continuing_upper_line(self):
+        # Both tracks start on the lead, then CREPE follows a lower
+        # instrument. A fading fifth overlaps the low third harmonic.
+        def phrase(low, *, base=.1, fifth=.05, lead=True, attack=False, tail=4):
+            note = dict(t=0,d=2,m=low+19,fx='pick',amount=2)
+            events = [note,dict(note,t=3,m=low,d=3),dict(note,t=6,m=low+12+tail)]
+            phase = 2*np.pi*hz(low)*np.arange(8*SR//10)/SR
+            audio = (base*np.sin(phase) + np.sin(2*phase) + .3*np.sin(3*phase)
+                     + .7*np.sin(4*phase) + fifth*np.sin(5*phase) + .4*np.sin(6*phase))
+            spectral = np.full(81,low+12.)
+            freq = np.full(81,hz(low))
+            if lead:
+                freq[20:26] = hz(low+12)
+            attacks = np.zeros(81)
+            if attack:
+                attacks[30] = 2
+            result = app.engine.resolve_register_dips(
+                events,audio,spectral,(freq,np.ones(81)),attacks,1,.1)
+            self.assertEqual((result[0],result[2]),(events[0],events[2]))
+            return result[1]
+
+        for low in (56,61,65):
+            adjusted = phrase(low)
+            self.assertEqual((adjusted['m'],adjusted['d']),(low+12,3))
+            self.assertTrue(adjusted['recovered'])
+        for options in (dict(base=.6),dict(fifth=.45),dict(lead=False),
+                        dict(attack=True),dict(tail=-10)):
+            with self.subTest(**options):
+                self.assertEqual(phrase(61,**options)['m'],61)
+
+    def test_octave_swell_over_a_held_fundamental(self):
+        # The spectral peak moves up for 160 ms, longer than the
+        # short-overtone check. The lower string continues underneath.
+        low = dict(t=0,m=64,d=1,fx='pick',amount=2)
+        high = dict(low,t=1,m=76,d=2)
+        phase = 2*np.pi*hz(64)*np.arange(3*SR//10)/SR
+        def phrase(*, base=.3, attack=False, upper=False, returns=True):
+            audio = base*np.sin(phase) + np.sin(2*phase)
+            spec = np.full(31,64.)
+            spec[10:26 if returns else 31] = 76
+            freq = np.full(31,hz(64))
+            if upper:
+                freq[13:17] = hz(76)
+            attacks = np.zeros(31)
+            if attack:
+                attacks[10] = 2
+            return resolve_octave_splits([low,high],spec,(freq,np.ones(31)),attacks,1,.1,
+                                         samples=audio)
+        self.assertEqual(phrase(),[dict(low,d=3,recovered=True)])
+        for options in (dict(base=.02),dict(attack=True),dict(upper=True),dict(returns=False)):
+            with self.subTest(**options):
+                self.assertEqual(phrase(**options),[low,high])
 
     def test_continuous_harmonic_over_an_uncertain_cell(self):
         low = dict(t=0,m=60,d=2,fx='pick',amount=2)
@@ -405,6 +490,13 @@ class SignalTests(unittest.TestCase):
         self.assertEqual([(n['s'],n['f']) for n in notes],
                          [(0,10),(1,10),(2,10),(0,10),(3,11),(2,9),
                           (3,11),(3,12),(2,9),(3,11),(2,9)])
+
+    def test_rest_allows_shift_to_first_note_of_barre(self):
+        events = [dict(t=t,d=d,m=m,fx='pick',amount=2) for t,d,m in
+                  [(0,4,78),(5,3,63),(8,2,54),(10,2,59),(12,2,63),(14,2,54)]]
+        notes = positions(events,home=6,playable=True)
+        self.assertEqual([(n['s'],n['f']) for n in notes[1:]],
+                         [(1,4),(3,4),(2,4),(1,4),(3,4)])
 
     def test_grip_evidence_needs_connected_picks(self):
         events = [dict(t=i*2,d=2,m=m,fx='pick',amount=2)
