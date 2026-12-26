@@ -527,6 +527,23 @@ def ringing_fundamental(samples, spectral, midi, quality, a, b, lower):
     return np.mean((octave>0) & (base>.15*octave)) >= .85
 
 
+def ringing_third(samples, spectral, start, end):
+    """Does an odd harmonic follow the loud octave through the gap?"""
+    # Track vibrato with the octave peak. Its own harmonic series
+    # cannot account for a peak at 1.5 times its frequency.
+    hop = SR//100
+    clip = samples[start*hop:end*hop]
+    clean = np.concatenate([harmonic_peaks(spec) for spec,_ in spectra(clip)])[:end-start]
+    bins = hz(spectral[start:end])*4096/SR
+    rows = np.arange(len(bins))
+    octave, third = (clean[rows,np.rint(bins*h).astype(int)] for h in (1,1.5))
+    # A weak third (~22 dB down) counts only if it persists through
+    # most of a continuous, dominant octave. Don't sustain over silence.
+    peak = clean[:,55:500].max(axis=1)
+    return (octave.min() > .2*octave.max()
+            and np.mean((octave>.7*peak) & (third>.08*peak)) >= .75)
+
+
 def resolve_octave_splits(events, spectral, neural, attacks, threshold, step, *, samples=None):
     """Check whether an apparent octave switch has a separate attack."""
     frequency, periodicity = neural
@@ -570,13 +587,16 @@ def resolve_octave_splits(events, spectral, neural, attacks, threshold, step, *,
                 continue
         if gap==1 and ev['m']==upper and ev['d']*step <= .3:
             # After an ambiguous cell, a vibrating overtone can reappear
-            # as a new high pick. Leave it open if the lower pitch persists
+            # as a new high pick. Suppress it when the lower pitch persists
             # into the gap and returns during the supposed upper note.
             gap_start = round((ev['t']-1)*step*100)
             before = (abs(midi[gap_start:a]-lower)<.75) & (periodicity[gap_start:a]>.65)
             after = (abs(midi[a:b]-lower)<.75) & (periodicity[a:b]>.5)
             if (np.all(abs(spectral[gap_start:b]-upper)<.75)
                     and before.mean()>.5 and np.count_nonzero(after)>=3):
+                duration = prev['d']+gap+ev['d']
+                if samples is not None and duration<=64 and ringing_third(samples,spectral,gap_start,b):
+                    result[-1] = dict(prev,d=duration,recovered=True)
                 continue
         result.append(ev)
     return result
@@ -659,8 +679,26 @@ def harmonic_attack(samples, mix, midi, tick, step, *, repeat):
     return shared.sum()>=2
 
 
-def recover_repeated_picks(events, candidates, samples, mix, spectral, neural, step):
-    """Revisit quiet sixteenths in runs of repeated picking."""
+def isolated_repeat(midi, tick, step, strength, neural):
+    """Confirm a single re-pick when the broadband onset was weak."""
+    if neural is None:
+        return False
+    # Look about half a cell either side of the pick. Demand a deep
+    # dip between steady shoulders to avoid splitting a change in tone.
+    center = round(tick*step*100)
+    radius = min(6, round(step*50))
+    a, b = center-radius, center+radius+2
+    if radius<4 or a<0 or b>len(strength):
+        return False
+    valley = strength[center-2:center+4].min()
+    shoulders = min(strength[a:center-2].max(),strength[center+4:b].max())
+    freq, quality = (v[a:b] for v in neural)
+    stable = (abs(freq/hz(midi)-1)<.03) & (quality>=.5)
+    return valley < .5*shoulders and stable.mean() >= .8
+
+
+def recover_repeated_picks(events, candidates, samples, mix, spectral, neural, step, strength):
+    """Revisit quiet sixteenths inside held notes."""
     repeats = {}
     for n in events:
         if n['fx']!='pick' or n['m']<52:
@@ -675,13 +713,16 @@ def recover_repeated_picks(events, candidates, samples, mix, spectral, neural, s
     for t in repeats:
         if repeats.get(t-1)==repeats[t]:
             runs.update((t-1,t))
-    if not runs:
-        return events
     for ticks in (repeats, reversed(repeats)):
         for t in ticks:
             if any(u in runs and (repeats[t]-repeats[u])%12==0 for u in range(t-4,t+5)):
                 runs.add(t)
 
+    # An isolated re-pick cannot justify filling nearby gaps as a run.
+    splits = runs | {t for t,m in repeats.items() if t not in runs
+                     and isolated_repeat(m,t,step,strength,neural)}
+    if not splits:
+        return events
     result = []
     for n in events:
         start, end = n['t'], n['t']+n['d']
@@ -700,18 +741,68 @@ def recover_repeated_picks(events, candidates, samples, mix, spectral, neural, s
                 result.append(dict(candidates[t],recovered=True))
         result.append(n)
         for t in range(start+1,end):
-            if t in runs:
+            if t in splits:
                 result[-1] = dict(result[-1],d=t-result[-1]['t'])
                 result.append(dict(n,t=t,d=end-t,recovered=True))
     return result
 
 
-def resolve_register_dips(events, samples, spectral, neural, attacks, threshold, step):
-    """Check isolated octave dips where the neural and spectral tracks disagree."""
+def bend_pickup(samples, mix, neural, low, tick, step):
+    """Check for a high pick masked by a fading lower octave before a bend."""
+    # The apparent octave change divides the pickup in two. Require
+    # CREPE to find the high pitch for 40 ms at the next actual pick.
+    a,b,c,d = [round(t*step*100) for t in range(tick,tick+4)]
+    hop = SR//100
+    if d*hop>min(len(samples),len(mix)):
+        return False
+    freq, quality = (v[c:d] for v in neural)
+    if np.count_nonzero((abs(freq/hz(low+12)-1)<.03) & (quality>=.5))<4:
+        return False
+    bins = np.rint(hz(low)*np.array([1,2,3,5])*4096/SR).astype(int)
+    offset = max(0,a-8)
+    split, next_pick = b-a,c-a
+    radius = round((d-c)/4)
+    for track in (samples,mix):
+        parts, peak = partial_strengths(track[offset*hop:(d+4)*hop],bins,first_bin=55)
+        base, upper, third, fifth = parts[a-offset:c-offset].T
+        level = peak[a-offset:d-offset,0,0]
+        # The upper peak must already dominate most of the first cell
+        # and ring across the split while the low fundamental fades.
+        # Sustained odd harmonics would support a genuine low pick.
+        dominant = upper>.7*level[:next_pick]
+        if (parts[a-offset-4:a-offset,1].min()>.4*upper.max()
+                or dominant[:split].mean()<.6 or dominant[split:].mean()<.8
+                or upper[split-3:split+3].min()<.6*upper.max()
+                or base[-3:].mean()>=.4*base[:split].max()
+                or third.mean()>.3*upper.mean()
+                or fifth.mean()>.1*upper.mean()):
+            return False
+        # Look for a dip and rebound within a quarter-cell of the next
+        # boundary. Use the band peak so vibrato drifting away from a
+        # single FFT bin cannot create an attack.
+        dip = level[next_pick-radius:next_pick+radius+1].min()
+        if dip >= .65*min(upper[split:].max(),level[next_pick+radius+1:].max()):
+            return False
+    return True
+
+
+def resolve_register_dips(events, samples, spectral, neural, attacks, threshold, step, *, mix=None):
+    """Check isolated octave dips in a higher lead phrase."""
     result = events.copy()
     for i in range(1,len(events)-1):
         prev, note, following = events[i-1:i+2]
         t, d, low = note['t'], note['d'], note['m']
+        if (mix is not None and d==1 and note['fx']=='pick'
+                and not note.get('corrected') and not note.get('recovered')
+                and prev['t']+prev['d']==t and abs(prev['m']-low-12)<=5
+                and following['t']==t+1 and following['m']==low+12
+                and following['fx']=='bend' and following['d']>=3
+                and bend_pickup(samples,mix,neural,low,t,step)):
+            # Keep the picked note separate from the bend and preserve
+            # the bend's target and end time.
+            result[i] = dict(note,m=low+12,d=2,recovered=True)
+            result[i+1] = dict(following,t=t+2,d=following['d']-1,recovered=True)
+            continue
         # Only revisit isolated dips bracketed by the same lead register.
         # Leave short attacks and sustained changes of register alone.
         if (note['fx']!='pick' or note.get('recovered') or low+12>TOP_NOTE
@@ -919,7 +1010,7 @@ def lower_run_octave(note, neural, support, step):
     """Check for a short, uncertain octave jump at the end of a run."""
     t,d = note['t'],note['d']
     if (neural is None or note['fx']!='pick' or note.get('recovered') or note.get('corrected')
-            or d*step > .3 or any(support[u] >= .65 for u in range(t,t+d))):
+            or d*step > .3 or any(support.get(u,0) >= .65 for u in range(t,t+d))):
         return False
     i,j = round(t*step*100),round((t+d)*step*100)
     freq, quality = (v[i:j] for v in neural)
@@ -928,6 +1019,42 @@ def lower_run_octave(note, neural, support, step):
     # Require 40 ms of independent support for the lower pitch. Even a
     # brief voiced estimate of the upper one can indicate a real jump.
     return (near & (quality >= .45)).sum() >= 4 and not (high & (quality >= .25)).any()
+
+
+def bridge_short_gap(result, following, candidate, samples, mix, step, neural, support):
+    """Look for one eighth note split or lost by the single-cell filter."""
+    prev = result[-1]
+    start, end = prev['t']+prev['d'], following['t']
+    m = candidate(start)
+    if m is None or following['fx']!='pick':
+        return following
+
+    def confirmed(t):
+        a,b = round(t*step*100), round((t+1)*step*100)
+        freq, quality = (v[a:b] for v in neural)
+        return np.count_nonzero((abs(freq/hz(m)-1)<.03) & (quality>=.45)) >= 4
+
+    # Require the same rising harmonic series in both cells, with at
+    # least 40 ms of neural support in each missing cell. Keep separate
+    # attacks separate, even when the two pitches match.
+    if not confirmed(start):
+        return following
+    if end-start==1 and prev['d']==1 and prev['m']==m+12:
+        # The first cell kept the overtone. Check the full pair for
+        # evidence of a real high note before joining the late lock.
+        pair = dict(prev,d=2)
+        if (len(result)>1 and abs(result[-2]['m']-m)<=5 and abs(following['m']-m)<=5
+                and lower_run_octave(pair,neural,support,step) and candidate(start-1)==m
+                and not harmonic_attack(samples,mix,m,start,step,repeat=True)):
+            result[-1] = dict(pair,m=m,recovered=True)
+    elif (0 < abs(prev['m']-m) <= 5 and abs(following['m']-m)<=5
+          and candidate(start+1)==m
+          and not harmonic_attack(samples,mix,m,start+1,step,repeat=True)):
+        if end-start==2 and following['m']!=m and confirmed(start+1):
+            result.append(dict(t=start,d=2,m=m,fx='pick',amount=2,recovered=True))
+        elif end-start==1 and following['m']==m and following['d']<64:
+            return dict(following,t=start,d=following['d']+1,recovered=True)
+    return following
 
 
 def continue_runs(events, samples, mix, low, step, strength, silence, neural, support):
@@ -940,11 +1067,16 @@ def continue_runs(events, samples, mix, low, step, strength, silence, neural, su
     for following in events:
         prev = result[-1] if result else None
         end = following['t']
-        if not prev or prev['fx']!='pick' or end-(prev['t']+prev['d']) < 3:
+        if not prev or prev['fx']!='pick' or end<=prev['t']+prev['d']:
             result.append(following)
             continue
         start = prev['t']+prev['d']
-        a = max(0,round((start-1)*step*100)-4)
+        short = end-start<=2
+        if short and neural is None:
+            result.append(following)
+            continue
+        # Include the cell before a possible one-cell octave mistake.
+        a = max(0,round((start-2)*step*100)-4)
         b = round((end+1)*step*100)+4
         # Normalize above ~215 Hz so kick and bass in the full
         # recording don't drown out the guitar's upper partials.
@@ -958,6 +1090,10 @@ def continue_runs(events, samples, mix, low, step, strength, silence, neural, su
             index = shared_attack(*tracks,slice(i-a,j-a),slice(j-a,k-a))
             return int(pitches[index]) if index is not None else None
 
+        if short:
+            following = bridge_short_gap(result,following,candidate,samples,mix,step,neural,support)
+            result.append(following)
+            continue
         run = []
         last = prev['m']
         direction = 0
@@ -1070,10 +1206,11 @@ def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable', m
         if neural is not None:
             events = resolve_octave_splits(events, spectral, neural, attacks, threshold, step,
                                            samples=samples)
-            events = resolve_register_dips(events, samples, spectral, neural, attacks, threshold, step)
+            events = resolve_register_dips(events, samples, spectral, neural, attacks, threshold, step,
+                                           mix=mix)
         if mix is not None:
             candidates = {n['t']:n for n in phrase if n['d']==1 and n['fx']=='pick' and n['m']>=52}
-            events = recover_repeated_picks(events, candidates, samples, mix, spectral, neural, step)
+            events = recover_repeated_picks(events, candidates, samples, mix, spectral, neural, step, strength)
         if low < 52:
             events = recover_low_notes(events, samples, low, step, count, strength, silence, neural)
         events = recover_fast_notes(events, samples, low, step, count, strength, silence, neural)

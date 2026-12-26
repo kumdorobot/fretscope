@@ -171,6 +171,41 @@ class SignalTests(unittest.TestCase):
             missing[2*len(t):3*len(t)] = 0
             self.assertEqual(recover(audio=missing),events)
 
+    def test_short_gaps_need_two_cells_of_shared_harmonics(self):
+        # A swelling note loses its fundamental in the separated stem.
+        # The mix retains the odd partial that distinguishes the octave.
+        t = np.arange(round(.6*SR))/SR
+        level = np.clip((t-.12)/.24,0,1)*(t<.36)
+        def partial(h):
+            return level*np.sin(2*np.pi*hz(64)*h*t)
+        stem = partial(2)+partial(4)
+        mix = stem+partial(3)
+        first = dict(t=0,d=1,m=62,fx='pick',amount=2)
+        last = dict(first,t=3,m=65)
+        middle = dict(first,t=1,m=64,d=2,recovered=True)
+        high = dict(first,t=1,m=76)
+        late = dict(first,t=2,m=64)
+        freq = np.full(61,hz(64))
+        neural = freq,np.ones(61)
+        def recover(events, full=mix, frames=neural, support=.5, low=52):
+            return app.engine.continue_runs(events,stem,full,low,.12,np.ones(61),
+                                            .1,frames,{1:support})
+
+        expected = [first,middle,last]
+        for events in ([first,last], [first,late,last], [first,high,last]):
+            self.assertEqual(recover(events),expected)
+            self.assertEqual(recover(events,frames=None),events)
+            self.assertEqual(recover(events,full=stem),events)
+            self.assertEqual(recover(events,low=65),events)
+        events = [first,high,last]
+        self.assertEqual(recover(events,support=.9),events)
+        # A late lower lock cannot overrule a voiced high attack.
+        freq[12:24] = hz(76)
+        self.assertEqual(recover(events),events)
+        freq[12:24] = 0
+        self.assertEqual(recover(events),expected)
+        self.assertEqual(recover([first,last]),[first,last])
+
     def test_overtone_vs_real_octave_jump(self):
         # Same loud high C in both clips. Only the first keeps the low C.
         t = np.arange(SR)/SR
@@ -354,6 +389,24 @@ class SignalTests(unittest.TestCase):
         self.assertEqual(len(phrase(audio,None)),1)
         self.assertEqual(len(phrase(audio,audio,'original')),1)
 
+    def test_isolated_pick_needs_stable_pitch_and_a_deep_dip(self):
+        audio = self.picked_tone(64,[2])
+        held = [dict(t=0,m=64,d=8,fx='pick',amount=2)]
+        strength = np.ones(101)
+        freq = np.full(101,hz(64))
+        def recover(full=audio):
+            return app.engine.recover_repeated_picks(
+                held,{},audio,full,np.full(101,64.),(freq,np.ones(101)),.125,strength)
+
+        self.assertEqual(recover(),held)
+        strength[25] = .35
+        result = recover()
+        self.assertEqual([(n['t'],n['d']) for n in result],[(0,2),(2,6)])
+        self.assertTrue(result[1]['recovered'])
+        self.assertEqual(recover(self.picked_tone(64,[])),held)
+        freq[21:26] = hz(66)
+        self.assertEqual(recover(),held)
+
     def test_pitch_in_repeated_run_needs_confirmation(self):
         held = dict(t=0,m=72,d=3,fx='pick',amount=2)
         short = dict(held,t=3,m=67,d=1)
@@ -365,7 +418,7 @@ class SignalTests(unittest.TestCase):
         neural = hz(spectral), np.ones(101)
         def recover(frames, candidates):
             return app.engine.recover_repeated_picks(
-                events,candidates,audio,audio,spectral,frames,.125)
+                events,candidates,audio,audio,spectral,frames,.125,np.ones(101))
 
         notes = recover(neural,{3:short})
         self.assertEqual(notes[3],dict(short,recovered=True))
@@ -422,6 +475,42 @@ class SignalTests(unittest.TestCase):
             with self.subTest(**options):
                 self.assertEqual(phrase(61,**options)['m'],61)
 
+    def test_pick_masked_by_lower_octave_before_bend(self):
+        # The lead is already ringing while a lower tone fades. The
+        # actual second attack is a sixteenth after the octave switch.
+        t = np.arange(SR)/SR
+        for low in (58,65):
+            prior = dict(t=0,d=2,m=low+14,fx='pick',amount=2)
+            pick = dict(prior,t=2,d=1,m=low)
+            bend = dict(prior,t=3,d=4,m=low+12,fx='bend')
+            events = [prior,pick,bend]
+            phase = 2*np.pi*hz(low)*t
+            fade = .65*np.clip((.4-t)/.2,0,1)*(t>=.2)
+            high = self.picked_tone(low+12,[],harmonics=(1,))
+            lead = high*(t>=.2)*(1-.96*np.exp(-((t-.4)/.021)**2))
+            audio = fade*np.sin(phase)+lead
+            spectral = np.full(101,low+12.)
+            spectral[20:27] = low
+            freq = np.full(101,hz(low+12))
+            freq[20:40] = hz(low)
+            def resolve(stem=audio, mix=audio):
+                return app.engine.resolve_register_dips(
+                    events,stem,spectral,(freq,np.ones(101)),np.zeros(101),1,.1,mix=mix)
+
+            self.assertEqual(resolve(),[prior,dict(pick,d=2,m=low+12,recovered=True),
+                                        dict(bend,t=4,d=3,recovered=True)])
+            # Keep real low picks, sustained odd harmonics and a
+            # separate attack at the original bend boundary intact.
+            for other in (fade*np.sin(phase)+lead*(t>=.3),
+                          audio+.4*np.sin(5*phase),lead+.5*np.sin(phase),
+                          audio*(1-.99*np.exp(-((t-.3)/.021)**2)),
+                          fade*np.sin(phase)+high*(t>=.2)):
+                self.assertEqual(resolve(stem=other),events)
+                self.assertEqual(resolve(mix=other),events)
+            self.assertEqual(resolve(mix=None),events)
+            freq[40:50] = hz(low)
+            self.assertEqual(resolve(),events)
+
     def test_octave_swell_over_a_held_fundamental(self):
         # The spectral peak moves up for 160 ms, longer than the
         # short-overtone check. The lower string continues underneath.
@@ -452,11 +541,20 @@ class SignalTests(unittest.TestCase):
         freq = np.full(50,hz(60))
         freq[30:45] = hz(72)
         attacks = np.zeros(50)
-        def phrase():
-            return resolve_octave_splits([low,high],spec,(freq,np.ones(50)),attacks,1,.1)
+        def phrase(audio=None):
+            return resolve_octave_splits([low,high],spec,(freq,np.ones(50)),attacks,1,.1,
+                                         samples=audio)
         self.assertEqual(phrase(),[low])
+        t = np.arange(SR//2)/SR
+        octave = np.sin(2*np.pi*hz(72)*t)
+        ringing = octave+.2*np.sin(2*np.pi*hz(60)*3*t)
+        self.assertEqual(phrase(octave),[low])
+        self.assertEqual(phrase(ringing),[dict(low,d=5,recovered=True)])
+        interrupted = ringing.copy()
+        interrupted[SR//4:SR//3] = 0
+        self.assertEqual(phrase(interrupted),[low])
         attacks[30] = 1.5
-        self.assertEqual(phrase(),[low,high])
+        self.assertEqual(phrase(ringing),[low,high])
         attacks[30] = 0
         freq[45:] = hz(72)
         self.assertEqual(phrase(),[low,high])
