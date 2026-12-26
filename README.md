@@ -38,6 +38,51 @@ The first launch installs dependencies inside .venv without modifying system Pyt
 - Undo and Redo work on note changes within the current session. Click the large title to rename a take. Use **Save** before leaving. Exports include your current edits even if you have not saved them yet.
 - To compare the example with the algorithm, select **Select region**, keep its boundaries, clear the tempo field for automatic detection and choose **Create take**. The program creates a sibling take with the same source audio. Your existing saved take stays in the menu.
 
+## How it works
+
+FretScope turns a recording into editable tab for one lead guitar line. **Your audio stays on your computer.** Transcription uses no large language model or cloud API. Once the software and model weights are installed, you can work offline.
+
+### Processing pipeline
+
+With **Demucs guitar** as the input and **Hybrid** pitch detection, the recording follows this path.
+
+```text
+Recording
+    ↓
+Demucs (guitar separation)
+    ↓
+CREPE (pitch detection) + spectral analysis
+    ↓
+FretScope transcription engine
+    ↓
+Guitar fingering optimization
+    ↓
+Editable tablature
+```
+
+You can also transcribe the original mix with **Spectral** pitch detection, which works without either AI model.
+
+### Local AI models
+
+Both models are optional and run locally with PyTorch on a CPU or a CUDA-enabled NVIDIA GPU.
+
+| Model | What it does |
+| --- | --- |
+| **Demucs** (`htdemucs_6s`) | Separates the recording into a guitar track (the stem) and a backing track. Some vocals or rhythm guitar can bleed into the stem. |
+| **CREPE** (full model via `torchcrepe`) | Estimates one pitch every 10 milliseconds and reports how strongly the sound repeats at that frequency. |
+
+For setup and detector options, see [Local pitch detection and guitar separation](#local-pitch-detection-and-guitar-separation).
+
+### What FretScope’s own code does
+
+- **Pitch detection** — A fast Fourier transform (FFT) reveals the frequencies in the audio. FretScope checks their harmonic relationships to catch octave errors. Hybrid also weighs CREPE’s pitch estimate.
+- **Note timing** — The engine maps attacks and sustains onto a 4/4 sixteenth-note grid. A dip and rebound in harmonic strength can reveal a second pick on the same fret.
+- **Musical context** — Playable checks uncertain pitches against nearby notes and likely scales. It can compare the guitar stem with the mix to recover missed attacks.
+- **Technique detection** — Changes in pitch and attack suggest bends, releases, slides, hammer-ons, pull-offs, vibrato and trills.
+- **Fingering** — Dynamic programming compares string and fret choices across the phrase. Playing a note on a different string can save a hand shift several notes later.
+
+Use **Review next** to check uncertain notes by ear.
+
 ## Fretboard view
 
 Press **Fretboard** beside Follow to swap the waveform for a 21-fret neck. Press it again to hide the neck. Use **↗** to open a separate window, drag it to another display and press **Dock** to bring it back. If your browser blocks pop-ups the inline neck stays available. On a phone the neck scrolls horizontally to follow your hand.
