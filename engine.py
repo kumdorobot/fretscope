@@ -1057,6 +1057,53 @@ def bridge_short_gap(result, following, candidate, samples, mix, step, neural, s
     return following
 
 
+def finish_run(events, samples, mix, step, strength, silence, neural, pitches, bins):
+    """Check a short octave jump followed by an unresolved clip ending."""
+    if neural is None or len(events)<2:
+        return events
+    prev, last = events[-2:]
+    t = last['t']
+    lower = last['m']-12
+    # The last accepted pick may be a loud second harmonic. Only
+    # revisit it within half a bar of a pick in the lower register.
+    if (last['fx']!='pick' or last['d']!=1 or last.get('recovered') or last.get('corrected')
+            or prev['fx']!='pick' or t-prev['t']-prev['d']>8
+            or not 1<=abs(lower-prev['m'])<=3):
+        return events
+    a,b,c = [round(k*step*100) for k in (t-1,t,t+1)]
+    hop = SR//100
+    length = min(len(samples),len(mix))
+    end = length//hop
+    remaining = length/(SR*step)-(t+1)
+    # There is no following note to bound the search. Pool up to an
+    # eighth note of remaining audio, including a partial last cell.
+    # Require at least half a cell and reject a fade into silence.
+    if not .5<=remaining<=2+1e-6 or np.median(strength[c:end])<silence:
+        return events
+    freq, quality = neural
+    if np.any((abs(freq[b:c]/hz(last['m'])-1)<.03) & (quality[b:c]>=.5)):
+        return events
+    offset = max(0,a-4)
+    tracks = [partial_strengths(y[offset*hop:length],bins,first_bin=55) for y in (samples,mix)]
+    before, first, tail = slice(a-offset,b-offset),slice(b-offset,c-offset),slice(c-offset,None)
+    i = shared_attack(*tracks,before,first)
+    j = shared_attack(*tracks,first,tail)
+    if i is None or pitches[i]!=lower or j is None:
+        return events
+    final = int(pitches[j])
+    if not 1 <= (final-lower)*np.sign(lower-prev['m']) <= 3:
+        return events
+    # The neural track can follow the upper partial too, but a clear
+    # sustained high pitch is evidence for a real register change.
+    high = abs(freq[c:end]/hz(final+12)-1)<.03
+    if np.mean(high & (quality[c:end]>=.65))>=.5:
+        return events
+    # Use the same tolerance as transcribe for exact grid boundaries.
+    duration = int(np.ceil(remaining-1e-6))
+    return [*events[:-1], dict(last,m=lower,recovered=True),
+            dict(last,t=t+1,d=duration,m=final,recovered=True)]
+
+
 def continue_runs(events, samples, mix, low, step, strength, silence, neural, support):
     """Check for a stepwise line through a gap in a separated guitar take."""
     pitches = np.arange(max(low,52),TOP_NOTE+1)
@@ -1115,7 +1162,7 @@ def continue_runs(events, samples, mix, low, step, strength, silence, neural, su
                     and lower_run_octave(following, neural, support, step) and candidate(end)==lower):
                 following = dict(following,m=lower,recovered=True)
         result.append(following)
-    return result
+    return finish_run(result, samples, mix, step, strength, silence, neural, pitches, bins)
 
 
 def transcribe(samples, bpm, low=52, home=10, neural=None, *, mode='playable', mix=None):

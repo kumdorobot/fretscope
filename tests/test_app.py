@@ -171,6 +171,43 @@ class SignalTests(unittest.TestCase):
             missing[2*len(t):3*len(t)] = 0
             self.assertEqual(recover(audio=missing),events)
 
+    def test_run_ending_in_a_partial_cell_needs_two_shared_attacks(self):
+        # Separation favors the second harmonic of the penultimate
+        # pitch. The last pick rings past the last complete grid cell.
+        for start,delta in ((60,2),(67,-2)):
+            middle, final = start+delta,start+2*delta
+            first = dict(t=0,d=2,m=start,fx='pick',amount=2)
+            high = dict(first,t=2,d=1,m=middle+12)
+            events = [first,high]
+            def clip(harmonics):
+                def tone(m,d):
+                    phase = 2*np.pi*hz(m)*np.arange(round(SR*d))/SR
+                    return sum(np.sin(h*phase) for h in harmonics)/len(harmonics)
+                return np.concatenate([tone(start,.2),tone(middle,.1),tone(final,.17)])
+            stem,mix = clip([2,4]),clip([2,3,4])
+            level = np.ones(48)
+            freq = np.zeros(48)
+            def recover(audio=stem,full=mix,low=52):
+                return app.engine.continue_runs(events,audio,full,low,.1,level,.1,
+                                                (freq,np.ones(48)),{})
+            self.assertEqual(recover(),[first,dict(high,m=middle,recovered=True),
+                                        dict(high,t=3,d=2,m=final,recovered=True)])
+            self.assertEqual(recover(full=stem),events)
+            self.assertEqual(recover(low=middle+1),events)
+            self.assertEqual(recover(audio=stem[:round(.33*SR)]),events)
+            for section in (slice(SR//5,3*SR//10),slice(3*SR//10,None)):
+                missing = stem.copy()
+                missing[section] = 0
+                self.assertEqual(recover(audio=missing),events)
+            level[30:] = 0
+            self.assertEqual(recover(),events)
+            level[:] = 1
+            freq[20:30] = hz(middle+12)
+            self.assertEqual(recover(),events)
+            freq[:30] = 0
+            freq[30:] = hz(final+12)
+            self.assertEqual(recover(),events)
+
     def test_short_gaps_need_two_cells_of_shared_harmonics(self):
         # A swelling note loses its fundamental in the separated stem.
         # The mix retains the odd partial that distinguishes the octave.

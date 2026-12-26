@@ -81,6 +81,8 @@ These observations come from one muddy, AI-generated electropop solo. The record
 
 **Rising line at 2:28.13–2:29.04.** Compare the mix and stem together. Separation weakened the 699 Hz peak under the 934 Hz peak, and the 880 and 1173 Hz pair is much stronger in the mix. With the Take 14 settings, check F3–A♭3–B♭3–C4–D4–E♭4. The A♭ after F is less certain. Near 2:28.81, CREPE briefly supports 312 Hz under the loud 1249 Hz peak. Check the final E♭ against the octave above. `continue_runs` looks for at least three consecutive attacks in both sources, accepts either direction and stops at the first unsupported step.
 
+**Bar 16, beat 1.** At the 2:29.590 cutoff, the loud 695 Hz partial led to high e13 and the A♭ attack had no following note to bound the gap. With Hybrid and Playable, compare the mix and the guitar stem for F4 on G10 near 2:29.26 and A♭4 on B9 near 2:29.38. The latter rings into the partial final cell. `finish_run` checks both attacks against the preceding register and the harmonics in both recordings. Test a real octave jump and a silent ending as controls. Take 23 included the vocal channel in its extended ending. Use Take 24 or 25 for a guitar-only comparison.
+
 For comparisons, hold the source, precise boundaries, BPM, low pitch and preferred fret fixed. Disable alignment when reusing an already aligned start. Loop at 50–75% and switch between mix, guitar and guide. Compare pitches, attacks and musical continuity. Total note count alone is a poor measure of accuracy.
 
 ## Persistence and safety
