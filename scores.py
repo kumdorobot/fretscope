@@ -6,7 +6,7 @@ from xml.etree import ElementTree as ET
 import numpy as np
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.lib.colors import HexColor
-from engine import pitch, contour, TUNING
+from engine import pitch, contour, TUNING, with_previous
 
 
 def length(p):
@@ -99,23 +99,23 @@ def vlq(number):
 
 def midi(p):
     # 480 ticks per quarter, so each of our cells occupies 120 MIDI ticks.
-    data=bytearray()
-    cursor=0
-    def put(t,*values):
-        nonlocal cursor
-        data.extend(vlq(t-cursor)+bytes(values))
-        cursor=t
+    events = []
+    def put(t, *values):
+        events.append((t, bytes(values)))
     put(0,255,81,3,*round(60000000/p['bpm']).to_bytes(3,'big'))
-    put(0,192,29)
-    # Set the pitch bend wheel range to +/- 12 semitones (RPN 0).
-    for cc,v in [(101,0),(100,0),(6,12),(38,0),(101,127),(100,127)]:
-        put(0,176,cc,v)
-    prev=None
-    for n in p['notes']:
+    # Pitch wheels affect an entire MIDI channel. Give each string its
+    # own wheel so a bend leaves the other notes of a chord in tune.
+    multiple = p.get('part','lead') != 'lead'
+    for channel in range(6 if multiple else 1):
+        put(0,192+channel,29)
+        for cc,v in [(101,0),(100,0),(6,12),(38,0),(101,127),(100,127)]:
+            put(0,176+channel,cc,v)
+    for n, prev in with_previous(p):
+        channel = n['s'] if multiple else 0
         t=n['t']*120
         dur=n['d']*120
         k=pitch(n)
-        put(t,144,k,80 if n['fx'] in ('pull','hammer') else 102)
+        put(t,144+channel,k,80 if n['fx'] in ('pull','hammer') else 102)
         if n['fx'] not in ('pick','hammer','pull'):
             offsets=np.arange(0,dur,10)
             delta=contour(n,offsets/dur,prev)
@@ -123,11 +123,16 @@ def midi(p):
                 delta=.23*np.sin(offsets/480*60/p['bpm']*5.8*2*np.pi)
             for off,bend in zip(offsets,delta):
                 value=max(0,min(16383,round(8192+8192*bend/12)))
-                put(t+int(off),224,value&127,value>>7)
-        put(t+dur,128,k,0)
-        put(t+dur,224,0,64)
-        prev=n
+                put(t+int(off),224+channel,value&127,value>>7)
+        put(t+dur,128+channel,k,0)
+        put(t+dur,224+channel,0,64)
     put(length(p)*120,255,47,0)
+    # Stable ordering puts note-off and wheel reset before a re-pick.
+    data=bytearray()
+    cursor=0
+    for tick, message in sorted(events, key=lambda event: event[0]):
+        data.extend(vlq(tick-cursor)+message)
+        cursor=tick
     return b'MThd'+struct.pack('>IHHH',6,0,1,480)+b'MTrk'+struct.pack('>I',len(data))+data
 
 
@@ -149,7 +154,10 @@ def musicxml(p):
     parts=child(root,'part-list')
     child(child(parts,'score-part',id='P1'),'part-name','Electric Guitar')
     part=child(root,'part',id='P1')
-    lookup={j:n for n in p['notes'] for j in range(n['t'],n['t']+n['d'])}
+    lookup={}
+    for n in p['notes']:
+        for t in range(n['t'],n['t']+n['d']):
+            lookup.setdefault(t, []).append(n)
     for start in range(0,length(p),16):
         bar=child(part,'measure',number=str(start//16+1))
         if not start:
@@ -168,37 +176,41 @@ def musicxml(p):
             child(bar,'sound',tempo=str(round(p['bpm'],3)))
         t=start
         while t<start+16:
-            n=lookup.get(t)
-            # Split long notes at barlines and use ties for irregular lengths.
+            active=lookup.get(t)
+            # Split at any change in the sounding group. MusicXML chord
+            # members share a start and duration, ties preserve longer notes.
             span=1
-            while t+span<start+16 and lookup.get(t+span) is n:
+            while t+span<start+16 and lookup.get(t+span)==active:
                 span+=1
             dur=max(v for v in (1,2,4,8,16) if v<=span)
-            el=child(bar,'note')
-            if n:
-                write_pitch(child(el,'pitch'),pitch(n))
-            else:
-                child(el,'rest')
-            child(el,'duration',dur)
-            ties=[]
-            if n and n['t']<t:
-                ties.append('stop')
-            if n and t+dur<n['t']+n['d']:
-                ties.append('start')
-            for tie in ties:
-                child(el,'tie',type=tie)
-            child(el,'type',{1:'16th',2:'eighth',4:'quarter',8:'half',16:'whole'}[dur])
-            if n:
-                marks=child(el,'notations')
+            for index,n in enumerate(active or [None]):
+                el=child(bar,'note')
+                if index:
+                    child(el,'chord')
+                if n:
+                    write_pitch(child(el,'pitch'),pitch(n))
+                else:
+                    child(el,'rest')
+                child(el,'duration',dur)
+                ties=[]
+                if n and n['t']<t:
+                    ties.append('stop')
+                if n and t+dur<n['t']+n['d']:
+                    ties.append('start')
                 for tie in ties:
-                    child(marks,'tied',type=tie)
-                tech=child(marks,'technical')
-                child(tech,'string',n['s']+1)
-                child(tech,'fret',n['f'])
-                if n['t']==t and n['fx'] in ('bend','release'):
-                    child(child(tech,'bend'),'bend-alter',n['amount'])
-                if n['t']==t and n['fx']!='pick':
-                    child(tech,'other-technical',n['fx'])
+                    child(el,'tie',type=tie)
+                child(el,'type',{1:'16th',2:'eighth',4:'quarter',8:'half',16:'whole'}[dur])
+                if n:
+                    marks=child(el,'notations')
+                    for tie in ties:
+                        child(marks,'tied',type=tie)
+                    tech=child(marks,'technical')
+                    child(tech,'string',n['s']+1)
+                    child(tech,'fret',n['f'])
+                    if n['t']==t and n['fx'] in ('bend','release'):
+                        child(child(tech,'bend'),'bend-alter',n['amount'])
+                    if n['t']==t and n['fx']!='pick':
+                        child(tech,'other-technical',n['fx'])
             t+=dur
     ET.indent(root)
     return ET.tostring(root,encoding='utf-8',xml_declaration=True)

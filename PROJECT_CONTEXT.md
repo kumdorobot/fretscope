@@ -17,7 +17,8 @@ On a Windows-mounted drive, uv may warn that it cannot hardlink from its Linux c
 | Import | [app.py](app.py) · `import_song`, `decode` | FFmpeg decodes a stereo 44.1 kHz WAV once. The UI gets a small waveform envelope. Imports accept MP3, WAV and FLAC up to 350 MiB and 15 minutes. |
 | Select | [static/app.js](static/app.js) · `chooseRegion`, `readTimes`, `setRegion` | Drag handles and typed timestamps share the same passage. Only the untouched one-minute suggestion may move automatically when typing a later Start. Preserve a manually chosen End. |
 | Analyze | [app.py](app.py) · `analyze`, `separate`, `neural_frames` | Analyze 0.25–180 seconds. Estimate tempo and optional attack alignment from the mix before separation. Alignment can advance Start by less than a sixteenth. End stays fixed. |
-| Transcribe | [engine.py](engine.py) · `transcribe`, `positions` | Turn 16 kHz mono audio into one lead line. Assign guitar positions across the phrase with dynamic programming. Preferred fret is a soft cost. |
+| Transcribe | [engine.py](engine.py) · `transcribe`, `positions` | Turn 16 kHz mono audio into one lead line by default. Assign guitar positions across the phrase with dynamic programming. Preferred fret is a soft cost. |
+| Double stops and chords | [neural_guitar.py](neural_guitar.py) · `predict`, [polyphony.py](polyphony.py) · `transcribe` | Get simultaneous pitches from the aligned clip. Group by attack tick and keep compatible ringing strings under the hand. |
 | Practice | [static/app.js](static/app.js) · `prepare`, `syncPlayer`, `barSVG` and [static/neck.js](static/neck.js) | Use the audio clock for the cursor and finger position. The fretboard's Auto scale looks at the whole take. Display settings do not edit the tab. |
 | Export | [portable.py](portable.py), [scores.py](scores.py), [engine.py](engine.py) · `guide` | HTML embeds the selected mix, synthesized guide and optional guitar stem. PDF, MIDI, MusicXML, JSON and WAV use the current editor state, including unsaved edits. |
 
@@ -29,7 +30,7 @@ For a note such as `{"t":16,"d":4,"s":1,"f":13,"fx":"bend","amount":2}`, the gui
 
 - `t` and `d` are start and length in sixteenths. Each cell lasts `15 / bpm` seconds. The full-song timestamp is `take.start + t * 15 / take.bpm`. UI bars start at 1 and internal ticks start at 0.
 - `s` indexes high e, B, G, D, A, low E in that order. Open-string MIDI pitches are 64, 59, 55, 50, 45, 40. `f` is the physical fret. `amount` is measured in semitones.
-- Notes are ordered, bounded by the take and non-overlapping. An omitted note leaves its slot empty. Keep later attacks in their original slots.
+- Notes are ordered by start and bounded by the take. Missing `part` means `lead` (one voice). A `double` take allows two sounding strings and `chords` allows six. A string can never overlap itself. Identify an attack by both tick and string. An omitted note leaves its slot empty. Keep later attacks in their original slots.
 - Full-song playback uses the absolute offset. Stems, the guide and all audio in the portable page start at passage time zero. Speed changes playback rate while preserving the stored BPM and note grid.
 
 ## How to judge a transcription
@@ -50,6 +51,12 @@ For repeated pitches, `repeated_attack` compares the attack with the surrounding
 With a separated guitar, `recover_repeated_picks` checks for a run of quieter attacks after the octave checks. At least two harmonics must rise together in both the guitar and the mix. Two consecutive reattacks establish the run. Hybrid can also restore a rejected one-cell pitch nearby if the two detectors agree for at least 40 ms. A single re-pick needs a deep dip in strength and steady neural pitch across the attack. It cannot establish a run on its own.
 
 For gaps of one or two sixteenths, `continue_runs` checks for an eighth note whose two halves were judged separately. Both cells must show the same rising harmonic series in the stem and mix. Each missing cell needs at least 40 ms of neural support. Check a genuine high attack and a second pick before joining cells.
+
+## Multi-note checks
+
+Use `bash setup-guitar.sh` to add Guitar-GAPS to `.stems`. The launcher also accepts `FRETSCOPE_GUITAR_PYTHON` and `FRETSCOPE_GAPS_MODEL` for a custom worker and a copy of the pinned checkpoint. Do not send multi-note predictions through the lead octave and repetition filters. The worker returns start and end in passage seconds, MIDI pitch and onset strength. The latter is a review hint. Multi-note takes support manually added techniques.
+
+Run `PYTHONPATH=. .venv/bin/python tests/compare_guitar.py` to compare the same generated attacks on both detectors. Check the octave, six-string grip, distortion, fast run and ending by ear on additional recordings. With a separated take, listen to the guitar stem first. An empty stem cannot establish the quality of the pitch model. Check manual double stops without the optional environment, including separate durations, a bend against a steady string, a tied chord across a bar line and offline playback.
 
 ## Listening checks from development
 
@@ -93,7 +100,7 @@ Takes have no automatic expiry. Creating a take preserves its siblings. Save and
 
 ## Possible next experiments
 
-The engine assumes one melody on a fixed sixteenth-note grid in 4/4. Layered guitars, vocals, distortion, tempo changes and triplets can defeat that assumption. Exact string choice and the distinction between slides and bends often remain uncertain.
+Lead assumes one melody. All parts use a fixed sixteenth-note grid in 4/4. Layered guitars, vocals, distortion, tempo changes and triplets can defeat that assumption. Exact string choice and the distinction between slides and bends often remain uncertain.
 
 - Compare a short bend, a chromatic passing note and a deliberately omitted attack with matched audio examples. Preserve the ability to hear and override each suggestion.
 - Evaluate new thresholds on multiple recordings and synthetic fixtures in [tests/test_app.py](tests/test_app.py). Track missed real attacks alongside false octave jumps and invented bends.

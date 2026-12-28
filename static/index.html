@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FretScope • Lead guitar</title>
+<title>FretScope • Guitar tab</title>
 <link id="favicon" rel="icon" href="/favicon.ico">
 <link rel="stylesheet" href="/style.css">
 <script defer src="/neck.js"></script>
@@ -115,7 +115,7 @@ body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display
   <div id="notice" role="status"></div>
   <div id="score"></div>
   <footer><strong>Reading the tab</strong> &nbsp; Each column is a sixteenth. Small dots mark sustain. Amber underlines mark notes to check by ear. &nbsp; h hammer-on · p pull-off · / slide · b bend · r release · tr trill · ~ vibrato
-  <p>Standard tuning, high e on top. Frets 0–21. A bend target above 21 indicates pitch only. Automatic takes estimate a single lead line. Check string choices and techniques by ear.</p></footer>
+  <p>Standard tuning, high e on top. Frets 0–21. A bend target above 21 indicates pitch only. Stacked frets sound together. Check string choices and techniques by ear.</p></footer>
 </main>
 <dialog id="manager" aria-labelledby="managerTitle">
   <div class="line"><h2 id="managerTitle">Saved takes</h2><button id="doneTakes">Done</button></div>
@@ -124,6 +124,7 @@ body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display
     <label>Filter<select id="takeFilter">
       <option value="all">All takes</option><option value="song">Same recording</option>
       <optgroup label="Input"><option value="guitar">Demucs guitar</option><option value="mix">Original mix</option><option value="blank">Manual tab</option></optgroup>
+      <optgroup label="Part"><option value="lead">Lead</option><option value="double">Lead + double stops</option><option value="chords">Polyphonic guitar</option></optgroup>
       <optgroup label="Mode"><option value="playable">Playable</option><option value="original">Original</option></optgroup>
     </select></label>
     <label>Sort<select id="takeSort">
@@ -165,8 +166,9 @@ body.neckWindow{margin:0;min-height:100vh;background:#102735;color:white;display
       <label>Input<select id="source"><option value="mix">Original mix</option><option value="guitar">Demucs guitar</option><option value="blank">Empty tab</option></select></label>
     </div>
     <div class="line detection">
+      <label>Part <select id="part" aria-describedby="pitchInfo"><option value="lead">Lead</option><option value="double">Lead + double stops</option><option value="chords">Polyphonic guitar</option></select></label>
       <label>Mode <select id="mode" aria-describedby="modeInfo"><option value="playable">Playable</option><option value="original">Original</option></select></label>
-      <label>Pitch <select id="detector"><option value="auto">Auto</option><option value="spectral">Spectral</option><option value="hybrid">Hybrid · CREPE</option></select></label>
+      <label id="leadPitch">Pitch <select id="detector"><option value="auto">Auto</option><option value="spectral">Spectral</option><option value="hybrid">Hybrid · CREPE</option></select></label>
       <label><input id="align" type="checkbox" checked> Align to attacks <span>(can trim less than a sixteenth from Start)</span></label>
     </div>
     <p id="modeInfo"></p>

@@ -22,7 +22,7 @@ class Element {
   setPointerCapture(id){this.captured=id;}
   showModal(){this.open=true;}
   close(){this.open=false;this.onclose?.();}
-  focus(){}select(){}setCustomValidity(v){this.error=v;}
+  focus(){}select(){}setCustomValidity(v){this.error=v;}reportValidity(){return !this.error;}
   set innerHTML(svg){
     for(const m of svg.matchAll(/id="([^"]+)"/g))nodes[m[1]]=new Element();
     this.children=Array.from(svg.matchAll(/<b title=/g),()=>new Element());
@@ -252,6 +252,36 @@ setImmediate(async()=>{
     console.log('Passed speed, cursor, loop, guide, edit, undo, redo and deletion tests.');
 
     const study=take;
+    take={...study,part:'chords',detector:'gaps',device:'cpu',notes:[
+      {t:0,s:1,f:8,d:4,fx:'pick',amount:2,confidence:.4},
+      {t:0,s:2,f:8,d:2,fx:'pick',amount:2,confidence:.5}
+    ]};
+    drawScore();seek(0);
+    assert.match(analysisLabel(),/Polyphonic guitar.*Guitar-GAPS/);
+    assert.equal(grid[0].length,2);
+    assert.equal($('liveFret').svg.match(/<circle/g).length,2);
+    assert.match($('score').svg,/note0-1/);
+    assert.match($('score').svg,/note0-2/);
+    $('review').onclick();assert.equal(selectedNote.s,1);
+    $('review').onclick();assert.equal(selectedNote.s,2);
+    selectCell(0,3);$('fret').value='8';change(false);
+    assert.equal(grid[0].length,3);
+    selectCell(1,1);$('fret').value='10';change(false);
+    assert.equal(take.notes[0].d,1);
+    assert.equal(take.notes[1].d,2);
+    selectCell(0,2);change(true);
+    assert.equal(grid[0].length,2);
+    assert.deepEqual(grid[0].map(n=>n.s),[1,3]);
+    $('undo').onclick();assert.equal(grid[0].length,3);
+    $('redo').onclick();assert.equal(grid[0].length,2);
+    take.part='double';
+    selectCell(0,2);change(false);
+    assert.match($('duration').error,/two strings/);
+    assert.equal(grid[0].length,2);
+    toggleEdit(false);
+    take=study;drawScore();
+    console.log('Passed simultaneous notes, review, independent sustains, edits and voice limits.');
+
     take={...study,id:'a',asset:'jam',name:'Jam 1',version:2};
     mark(true);
     let entries=[take,{...take,id:'b',name:'Jam 2',version:3},

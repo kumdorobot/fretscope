@@ -33,14 +33,14 @@ The first launch installs dependencies inside .venv without modifying system Pyt
 
 - Press Play on the demo. Drag Speed to **50%** for a 60 BPM practice tempo. Use + or − for five percentage points at a time, or focus the slider and press the arrow keys for one point. Browser pitch preservation is enabled.
 - Loop bars 7–8 to practice string skips and the final resolution. The red line reads the audio clock. Switch between Original mix and Tab guide to hear the study with or without the metronome.
-- Select **Edit notes**. Click a fret to change it or a string in an empty column to insert. The beat slot runs from 1 to 16 within the bar. Duration is counted in sixteenths. A new note can shorten a preceding sustain. Starting two notes at the same slot is blocked.
+- Select **Edit notes**. Click a fret to change it or a string in an empty column to insert. The beat slot runs from 1 to 16 within the bar. Duration is counted in sixteenths. A new note can shorten a preceding sustain. Lead takes allow one note at a time. For stacked frets, see [Double stops and chords](#double-stops-and-chords).
 - Use **Hear fret** to audition the base pitch. Set a technique and press Apply. A bend on fret 13 with two semitones targets fret 15. Slide in uses the previous note as its starting pitch. Hammer-ons and pull-offs change the guide attack. The guide is a synthesized reference.
 - Undo and Redo work on note changes within the current session. Click the large title to rename a take. Use **Save** before leaving. Exports include your current edits even if you have not saved them yet.
 - To compare the example with the algorithm, select **Select region**, keep its boundaries, clear the tempo field for automatic detection and choose **Create take**. The program creates a sibling take with the same source audio. Your existing saved take stays in the menu.
 
 ## How it works
 
-FretScope turns a recording into editable tab for one lead guitar line. **Your audio stays on your computer.** Transcription uses no large language model or cloud API. Once the software and model weights are installed, you can work offline.
+FretScope defaults to one lead guitar line. Choose another part for double stops or chords. **Your audio stays on your computer.** Transcription uses no large language model or cloud API. Once the software and model weights are installed, you can work offline.
 
 ### Processing pipeline
 
@@ -60,20 +60,21 @@ Guitar fingering optimization
 Editable tablature
 ```
 
-You can also transcribe the original mix with **Spectral** pitch detection, which works without either AI model.
+You can also transcribe the original mix with **Spectral** pitch detection, which works without any AI models.
 
 ### Local AI models
 
-Both models are optional and run locally with PyTorch on a CPU or a CUDA-enabled NVIDIA GPU.
+All three models are optional and run locally with PyTorch on a CPU or a CUDA-enabled NVIDIA GPU.
 
 | Model | What it does |
 | --- | --- |
 | **Demucs** (`htdemucs_6s`) | Separates the recording into a guitar track (the stem) and a backing track. Some vocals or rhythm guitar can bleed into the stem. |
 | **CREPE** (full model via `torchcrepe`) | Estimates one pitch every 10 milliseconds and reports how strongly the sound repeats at that frequency. |
+| **Guitar-GAPS** | Detects simultaneous pitches and estimates when each note starts and stops. FretScope assigns strings and frets. |
 
 For setup and detector options, see [Local pitch detection and guitar separation](#local-pitch-detection-and-guitar-separation).
 
-### What FretScope’s own code does
+### How FretScope handles a lead line
 
 - **Pitch detection** — A fast Fourier transform (FFT) reveals the frequencies in the audio. FretScope checks their harmonic relationships to catch octave errors. Hybrid also weighs CREPE’s pitch estimate.
 - **Note timing** — The engine maps attacks and sustains onto a 4/4 sixteenth-note grid. A dip and rebound in harmonic strength can reveal a second pick on the same fret.
@@ -111,7 +112,27 @@ The adjusted start is bar 1, beat 1. Leave the BPM field empty to estimate tempo
 
 Use **E3** for a typical lead and **C4** to reduce interference from bass and low chords. Use **E2** to include the whole standard-tuned neck. Preferred fret is a suggestion for the fingering algorithm. Use **Empty tab** for manual transcription. Import accepts up to 15 minutes and 350 MiB per file. A take spans up to three minutes. For longer solos, select multiple passages.
 
-### Choose a transcription mode
+### Double stops and chords
+
+In **Select region → Part**, choose **Lead + double stops** for up to two strings ringing at once or **Polyphonic guitar** for up to six. **Lead** keeps the existing single-note workflow. Creating a take leaves your previous takes and edits intact.
+
+**To enter notes by hand**, select **Input → Empty tab** and choose a part. No model installation is needed. Click different strings in the same column to stack frets. A new attack shortens a sustain on that string. Other strings keep ringing. Each note has its own duration and technique. The fretboard and the tab guide follow all sounding notes.
+
+**For automatic transcription**, stop FretScope and run the following once. Setup needs uv and Git. It reuses the optional PyTorch environment or creates it if needed, then installs the [inference library](https://github.com/xavriley/piano_transcription_inference) and verifies the [Guitar-GAPS weights](https://huggingface.co/xavriley/midi-transcription-models) (about 99 MB).
+
+```bash
+bash setup-guitar.sh
+bash start.sh --open
+```
+
+1. Choose **Original mix** for a recording of one guitar. For a song with other instruments try **Demucs guitar** and listen to the stem. Separation can remove notes or retain a second guitarist.
+2. Choose **Lowest pitch → E2** to include the low strings. The lead default of E3 excludes the bottom octave. Select your part and create a take.
+3. Both multi-note parts use Guitar-GAPS automatically. **Playable** skips weaker attacks. **Original** includes more of them. When a shape cannot fit, FretScope keeps the stronger playable notes and flags the reduced shape for review.
+4. Check amber notes, distortion and octaves by ear. The detector can miss a pitch, hear an overtone as a string or misjudge a sustain. It generates picked notes. Add bends, slides and other techniques in the editor.
+
+Each model runs in a separate process and releases its GPU memory when that step finishes. Playback and editing do not load models. To force CPU inference, launch with `FRETSCOPE_DEVICE=cpu bash start.sh`.
+
+### Choose a lead transcription mode
 
 Under **Select region**, choose **Mode** independently of **Input** and **Pitch**. Both modes work with Spectral and Hybrid. No extra installation is needed.
 
@@ -134,7 +155,7 @@ In Playable mode, a bend needs a rising pitch trace. A steady high E♭ on its o
 
 To compare modes, open a saved take, choose **Select region**, keep the same boundaries, tempo, preferred fret and pitch settings, and uncheck **Align to attacks**. Change **Mode** and choose **Create take**. The new take shows its mode next to the pitch detector. Your existing takes and edits stay intact.
 
-The detector estimates a single lead note at a time over a fixed 4/4 sixteenth-note grid. It cannot reliably resolve chords, triplets, tempo changes, or overlapping voices. Bends, vibrato, slides and legato are suggestions. Sustain dots indicate where an attack continues. When a likely bend is split into two attacks, delete the target attack, extend the first note and set its bend amount. The location of a fretted note on a recording is inherently ambiguous.
+The Lead detector estimates a single lead note at a time over a fixed 4/4 sixteenth-note grid. It cannot reliably resolve chords, triplets, tempo changes, or overlapping voices. Bends, vibrato, slides and legato are suggestions. Sustain dots indicate where an attack continues. When a likely bend is split into two attacks, delete the target attack, extend the first note and set its bend amount. The location of a fretted note on a recording is inherently ambiguous.
 
 ## Local pitch detection and guitar separation
 
@@ -147,7 +168,7 @@ bash start.sh --open
 
 This optional setup needs uv. It installs Demucs, [torchcrepe](https://github.com/maxrmorrison/torchcrepe) and a matching PyTorch/torchaudio pair in a separate .stems environment. Allow several GB for packages and model weights. The first separation downloads the six-source model. Choose **Select region → Demucs guitar → Create take**. Then choose Guitar stem or Backing track in the audio menu. Demucs may take minutes on CPU. The guitar stem may contain rhythm guitar, leakage or missing notes.
 
-Under **Select region**, set **Input** and **Pitch** independently.
+For **Lead**, set **Input** and **Pitch** independently under **Select region**.
 
 - **Auto** uses Hybrid on Demucs guitar when CREPE is installed. It uses Spectral for the original mix. If the neural worker fails, Auto shows a warning and returns a spectral take.
 - **Hybrid** combines CREPE and spectral pitch evidence. It uses local CUDA when available and otherwise runs on CPU. The take shows the actual pitch device. Explicit Hybrid reports model errors so you can diagnose setup problems.
@@ -197,6 +218,8 @@ If you delete the open take, FretScope opens another take of the same recording 
 | app.py | import_song, analyze, update, delete_take and render |
 | engine.py | guess_bpm, grid_delay, track, combine_pitch, transcribe, positions, contour and guide |
 | neural_pitch.py | Optional PyTorch worker for frame pitch and periodicity |
+| neural_guitar.py | Optional Guitar-GAPS installation and inference worker |
+| polyphony.py | Group simultaneous attacks and choose playable string combinations |
 | portable.py | Self-contained practice page export |
 | scores.py | pdf, midi and musicxml |
 | demo/solo.json | A small readable example of each note field |
@@ -216,7 +239,9 @@ uv pip install --python .venv/bin/python httpx
 node tests/player.cjs
 ```
 
-The Node test uses Node 20+ and simulates the browser clock and document. It requires no npm packages. The Python tests use temporary storage and a fake separator to check routing without downloading the model. They do not exercise real GPU inference. Node and httpx are only needed for development tests.
+The Node test uses Node 20+ and simulates the browser clock and document. It requires no npm packages. To compare Hybrid and Guitar-GAPS after installing both, run `PYTHONPATH=. .venv/bin/python tests/compare_guitar.py`. This optional check reports the device and detected pitches on identical synthetic plucks.
+
+The Python tests use temporary storage and a fake separator to check routing without downloading the model. They do not exercise real GPU inference. Node and httpx are only needed for development tests.
 
 ## License
 

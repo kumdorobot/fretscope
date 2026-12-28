@@ -4,7 +4,7 @@
 const $ = id => document.getElementById(id);
 const strings = ['e','B','G','D','A','E'], tuning = [64,59,55,50,45,40];
 const mix = new Audio(), preview = new Audio();
-let take, player=mix, guideURL, hasDemucs=false, hasNeural=false, editing=false, selection=-1;
+let take, player=mix, guideURL, hasDemucs=false, hasNeural=false, hasGaps=false, editing=false, selection=-1, selectedNote=null;
 let dirty=false, looping=false, guideDirty=true;
 let past=[], future=[], previousBar=-1, lastHit=-1, cursorTime=0;
 const seconds = () => take.end-take.start;
@@ -60,13 +60,13 @@ function fillSelector(){
 async function list(){
   const data=await api('/api/takes');
   savedTakes=data.items;
-  hasDemucs=data.demucs;hasNeural=data.neural;
+  hasDemucs=data.demucs;hasNeural=data.neural;hasGaps=data.gaps;
   fillSelector();
 }
 function matchingTakes(){
   const query=$('takeSearch').value.trim().toLowerCase(), filter=$('takeFilter').value;
   return sortedTakes().filter(item=>item.name.toLowerCase().includes(query)&&
-    (filter==='all'||filter===item.source||filter===item.mode||
+    (filter==='all'||filter===item.source||filter===item.mode||filter===(item.part||'lead')||
       (filter==='song'&&item.asset===take.asset)));
 }
 function showTakes(){
@@ -100,7 +100,7 @@ function showTakes(){
     name.textContent=item.name;
     const source={mix:'Original mix',guitar:'Demucs guitar',blank:'Manual tab'}[item.source];
     const mode={playable:'Playable',original:'Original'}[item.mode];
-    meta.textContent=[item.id==='demo'?'Built-in study':source,mode,
+    meta.textContent=[item.id==='demo'?'Built-in study':source,partLabel(item),mode,
       stamp(item.start)+' – '+stamp(item.end),item.notes+(item.notes===1?' note':' notes')].filter(Boolean).join(' · ');
     details.append(name,meta);
     if(item.id==='demo')row.append(details);
@@ -196,8 +196,11 @@ async function openTake(p){
   mark(false);toggleEdit(false);drawScore();speed(+$('rate').value);seek(0);warn('');
   if(take.fallback)warn('CREPE failed. Spectral detection was used instead. Select Hybrid to see the error.');
   if(take.refingered)warn('This older take has been adapted for 21 frets. Check high bends before saving. The saved take is unchanged.');
-  if(!take.notes.length)warn(take.mode==='playable'?
-    'No clear lead notes found. Try Original mode, adjust the lowest pitch or add notes in Edit mode.':
+  if(!take.notes.length&&take.detector==='gaps')warn(take.stem?
+    'No notes detected. Listen to Guitar stem. If the guitar is missing, try Original mix or adjust Lowest pitch.':
+    'No notes detected. Try E2 for the full neck, check the passage or enter notes by hand.');
+  else if(!take.notes.length)warn(take.mode==='playable'?
+    'No clear notes found. Try Original mode, adjust the lowest pitch or add notes in Edit mode.':
     'No notes yet. Select a region to analyze, or add notes in Edit mode.');
   window.scrollTo(0,0);
 }
@@ -354,6 +357,7 @@ function chooseRegion(){
   $('bpm').value=take.notes.length?+take.bpm.toFixed(4):'';
   $('source').value=take.stem?'guitar':'mix';
   $('align').checked=!take.alignment_ms;
+  $('part').value=take.part||'lead';
   $('detector').value='auto';
   $('mode').value='playable';
   $('detector').options[2].disabled=!hasNeural;
@@ -367,7 +371,19 @@ function chooseRegion(){
 }
 function detectorHint(){
   const mode=$('source').value, detector=$('detector').value;
-  $('mode').disabled=$('align').disabled=$('detector').disabled=mode==='blank';
+  const poly=$('part').value!=='lead';
+  $('mode').disabled=$('align').disabled=mode==='blank';
+  $('leadPitch').hidden=poly;
+  $('detector').disabled=poly||mode==='blank';
+  if(poly){
+    $('modeInfo').textContent=mode==='blank'?'':$('mode').value==='playable'?
+      'Playable skips weak attacks. Review amber notes by ear and add bends manually.':
+      'Original includes weaker attacks. Check for extra notes from the backing.';
+    $('pitchInfo').textContent=mode==='blank'?'Enter simultaneous notes on separate strings.':
+      hasGaps?'Guitar-GAPS · Local AI · '+($('part').value==='double'?'Two':'Six')+' strings at once. Choose E2 to include low strings.':
+      'Run bash setup-guitar.sh and restart for Guitar-GAPS, or select Empty tab to enter notes by hand.';
+    return;
+  }
   $('modeInfo').textContent=mode==='blank'?'':$('mode').value==='playable'?
     'Playable filters overtones, checks bends and uses nearby scales to resolve close pitches. Unclear notes leave gaps.':
     'Original keeps more pitch changes and suggests bends for notes above fret 21.';
@@ -377,6 +393,7 @@ function detectorHint(){
     hasNeural?'Spectral tracking on CPU. Auto uses CREPE for Demucs guitar.':
     'Spectral tracking on CPU. To add CREPE, run bash setup-stems.sh once and restart.';
 }
+$('part').onchange=detectorHint;
 $('detector').onchange=detectorHint;
 $('mode').onchange=detectorHint;
 $('source').onchange=()=>{
@@ -480,9 +497,10 @@ $('analysis').onsubmit=async e=>{
   for(const id of ['bpm','low','home'])data[id]=+$(id).value;
   data.source=$('source').value;
   data.align=$('align').checked;
-  data.detector=$('detector').value;
+  data.part=$('part').value;
+  data.detector=data.part==='lead'?$('detector').value:'auto';
   data.mode=$('mode').value;
-  const controls=['start','end','previewEnd','preview','run','close','source','bpm','low','home','mode','detector','align'];
+  const controls=['start','end','previewEnd','preview','run','close','source','bpm','low','home','part','mode','detector','align'];
   for(const id of controls)$(id).disabled=true;
   $('selection').oncancel=e=>e.preventDefault();
   $('error').textContent=data.source==='guitar'?'Separating guitar and analyzing…':'Building your take…';
@@ -503,11 +521,14 @@ const X=31, W=29, H=17, Y=58, width=504;
 const text=(x,y,v,size=12,color='#456272',weight=600,anchor='middle')=>
   '<text x="'+x+'" y="'+y+'" text-anchor="'+anchor+'" fill="'+color+'" font-size="'+size+'" font-weight="'+weight+'">'+v+'</text>';
 // This section is shared with the standalone practice player.
+const partLabel=p=>({double:'Lead + double stops',chords:'Polyphonic guitar'}[p.part]||'');
 function analysisLabel(){
-  if(!take.detector||take.source==='blank')return '';
-  const mode=take.detector==='hybrid'?'CREPE + spectral ('+take.device+')':'Spectral';
+  const part=partLabel(take)?' · '+partLabel(take):'';
+  if(!take.detector||take.source==='blank')return part;
+  const mode=take.detector==='gaps'?'Guitar-GAPS ('+take.device+')':
+    take.detector==='hybrid'?'CREPE + spectral ('+take.device+')':'Spectral';
   const style=take.mode==='playable'?'Playable':'Original';
-  return ' · '+style+' · '+mode+(take.alignment_ms?' · Start +'+take.alignment_ms+' ms':'');
+  return part+' · '+style+' · '+mode+(take.alignment_ms?' · Start +'+take.alignment_ms+' ms':'');
 }
 const uncertain=n=>n.confidence!=null&&n.confidence<.65;
 function noteLabel(n){
@@ -515,6 +536,7 @@ function noteLabel(n){
   return {pick:String(f),bend:f+'b'+target,release:f+'b'+target+'r',vibrato:f+'~',
           hammer:'h'+f,pull:'p'+f,slide:'/'+f,trill:f+'tr'+target}[n.fx];
 }
+const noteId=n=>'note'+n.t+'-'+n.s;
 function barSVG(b,grid){
   let html='<svg class="bar" viewBox="0 0 504 163" id="bar'+b+'" tabindex="0" role="button" aria-label="Bar '+(b+1)+'">';
   html+=text(12,18,'BAR '+String(b+1).padStart(2,'0'),12,'#007162',760,'start');
@@ -533,24 +555,25 @@ function barSVG(b,grid){
   });
   html+='<path d="M31 58v85 M'+(X+W*count)+' 58v85" stroke="#203d4d"/>';
   for(let j=0;j<count;j++){
-    const tick=b*16+j,n=grid[tick];
-    if(!n)continue;
-    const x=X+(j+.5)*W,y=Y+n.s*H;
-    if(n.t!==tick){
-      if(n.t>=b*16 && (tick-n.t)*W<noteLabel(n).length*9)continue;
-      html+='<circle cx="'+x+'" cy="'+y+'" r="1.8" fill="#22887d"/>';
-      continue;
+    const tick=b*16+j;
+    for(const n of grid[tick]){
+      const x=X+(j+.5)*W,y=Y+n.s*H;
+      if(n.t!==tick){
+        if(n.t>=b*16 && (tick-n.t)*W<noteLabel(n).length*9)continue;
+        html+='<circle cx="'+x+'" cy="'+y+'" r="1.8" fill="#22887d"/>';
+        continue;
+      }
+      const word=noteLabel(n), available=Math.min(count-j,n.d)*W-2;
+      const size=Math.min(15,available/(word.length*.61)),w=Math.min(available,word.length*size*.61+5);
+      const center=x+Math.max(0,(w-26)/2);
+      html+='<g id="'+noteId(n)+'"><rect x="'+(center-w/2)+'" y="'+(y-8)+'" width="'+w+'" height="16" rx="3" fill="white"/>'+
+        text(center,y+size*.34,word,size,n.fx==='pick'?'#142d3e':'#007062',738);
+      if(uncertain(n)){
+        const hint=n.scale_corrected?'Scale correction · Check this note by ear':'Check this note by ear';
+        html+='<title>'+hint+'</title><path d="M'+(center-7)+' '+(y+7)+'h14" stroke="#c97d00" stroke-width="2.5"/>';
+      }
+      html+='</g>';
     }
-    const word=noteLabel(n), available=Math.min(count-j,n.d)*W-2;
-    const size=Math.min(15,available/(word.length*.61)),w=Math.min(available,word.length*size*.61+5);
-    const center=x+Math.max(0,(w-26)/2);
-    html+='<g id="note'+tick+'"><rect x="'+(center-w/2)+'" y="'+(y-8)+'" width="'+w+'" height="16" rx="3" fill="white"/>'+
-      text(center,y+size*.34,word,size,n.fx==='pick'?'#142d3e':'#007062',738);
-    if(uncertain(n)){
-      const hint=n.scale_corrected?'Scale correction · Check this note by ear':'Check this note by ear';
-      html+='<title>'+hint+'</title><path d="M'+(center-7)+' '+(y+7)+'h14" stroke="#c97d00" stroke-width="2.5"/>';
-    }
-    html+='</g>';
   }
   return html+'<g id="line'+b+'" visibility="hidden" fill="#e43a23"><path d="M0 48V152" stroke="#e43a23" stroke-width="3" opacity=".83"/><path d="M-6 45H6L0 53Z M-6 158H6L0 150Z"/></g></svg>';
 }
@@ -563,8 +586,9 @@ function drawScore(){
     $('review').hidden=count===0;
     $('review').textContent='Review next · '+count;
   }
-  grid=Array(cells()).fill(null);
-  for(const n of take.notes)grid.fill(n,n.t,n.t+n.d);
+  grid=Array.from({length:cells()},()=>[]);
+  for(const n of take.notes)
+    for(let i=n.t;i<n.t+n.d&&i<grid.length;i++)grid[i].push(n);
   let score='';
   for(let b=0;b<bars();b+=2){
     score+='<div class="system">'+barSVG(b,grid)+(b+1<bars()?barSVG(b+1,grid):'')+'</div>';
@@ -578,8 +602,8 @@ function drawScore(){
       const tick=Math.min(cells()-1,b*16+clamp(Math.floor((x-X)/W),0,15));
       if(editing&&y>46){
         const noteGroup=e.target.closest('g[id^="note"]');
-        const t=noteGroup?+noteGroup.id.slice(4):tick;
-        selectCell(t,clamp(Math.round((y-Y)/H),0,5));
+        if(noteGroup)selectCell(...noteGroup.id.slice(4).split('-').map(Number));
+        else selectCell(tick,clamp(Math.round((y-Y)/H),0,5));
       }else seek(tick*step());
     };
     bar.onkeydown=e=>{if(e.key==='Enter')seek(b*16*step());};
@@ -587,11 +611,13 @@ function drawScore(){
   paint();
 }
 
-// Edits operate on a single lead voice. Reject overlapping note starts, but
-// allow a new attack to shorten the tail of the preceding note.
+// Edits operate on one string at a time in a multi-note take.
+const voices=()=>({double:2,chords:6}[take.part]||1);
 $('review').onclick=()=>{
   const flagged=take.notes.filter(uncertain);
-  const next=flagged.find(n=>n.t>cursorTime/step()+.001)||flagged[0];
+  const current=flagged.indexOf(selectedNote);
+  const next=current>=0?flagged[(current+1)%flagged.length]:
+    flagged.find(n=>n.t>=cursorTime/step()-.001)||flagged[0];
   if(next)selectCell(next.t,next.s);
 };
 strings.forEach((s,i)=>$('string').add(new Option((i+1)+' · '+s,i)));
@@ -600,7 +626,7 @@ function toggleEdit(on){
   $('score').classList.toggle('editing',on);
   $('help').textContent=on?'Click a fret to change it, or click a string to insert. Use Hear fret to preview.':'Click any beat to jump there. Press Space to play or pause.';
   if(selection>=0)$('sel'+Math.floor(selection/16))?.setAttribute('visibility','hidden');
-  $('editor').hidden=true;selection=-1;
+  $('editor').hidden=true;selection=-1;selectedNote=null;
 }
 $('edit').onclick=()=>toggleEdit(!editing);
 function pitchInfo(){
@@ -616,7 +642,8 @@ function pitchInfo(){
 $('string').onchange=$('fret').oninput=$('fx').onchange=$('amount').oninput=pitchInfo;
 function selectCell(t,s){
   stop();toggleEdit(true);selection=t;
-  const hit=take.notes.find(n=>n.t===t);
+  const hit=take.notes.find(n=>n.t===t&&(voices()===1||n.s===s));
+  selectedNote=hit;
   const n=hit||{s,f:0,d:1,fx:'pick',amount:2};
   const col=$('sel'+Math.floor(t/16));
   col.setAttribute('visibility','visible');col.setAttribute('x',X+(t%16)*W);
@@ -642,23 +669,33 @@ function commit(next){
 function change(remove){
   if(selection<0)return;
   const t=16*Math.floor(selection/16)+Number($('slot').value)-1;
-  const next=take.notes.filter(n=>n.t!==selection).map(n=>({...n}));
+  const next=take.notes.filter(n=>n!==selectedNote).map(n=>({...n}));
   if(!remove){
-    if(next.some(n=>n.t===t)){
-      $('slot').setCustomValidity('A note already starts here. Choose a free slot.');
+    const sameVoice=next.filter(n=>voices()===1||n.s===+$('string').value);
+    if(sameVoice.some(n=>n.t===t)){
+      $('slot').setCustomValidity('This position already has a note. Choose a free position.');
       $('slot').reportValidity();return;
     }
     const n={t,s:+$('string').value,f:+$('fret').value,d:+$('duration').value,
              fx:$('fx').value,amount:+$('amount').value||2};
-    const limit=next.find(v=>v.t>t)?.t??cells();
+    const limit=sameVoice.find(v=>v.t>t)?.t??cells();
     if(t+n.d>limit){$('duration').setCustomValidity('At most '+(limit-t)+' sixteenths fit here.');$('duration').reportValidity();return;}
-    for(const v of next)if(v.t<t&&v.t+v.d>t)v.d=t-v.t;
-    next.push(n);next.sort((a,b)=>a.t-b.t);
+    for(const v of sameVoice)if(v.t<t&&v.t+v.d>t)v.d=t-v.t;
+    if(voices()===2){
+      // A third string can enter midway through the proposed sustain.
+      for(let i=t;i<t+n.d;i++){
+        if(grid[i].filter(v=>v!==selectedNote&&v.s!==n.s).length>=2){
+          $('duration').setCustomValidity('Only two strings can ring together in this take.');
+          $('duration').reportValidity();return;
+        }
+      }
+    }
+    next.push(n);next.sort((a,b)=>a.t-b.t||a.s-b.s);
   }
   past.push(take.notes);if(past.length>100)past.shift();future=[];
   commit(next);
 }
-$('slot').oninput=$('duration').oninput=()=>{
+$('string').oninput=$('slot').oninput=$('duration').oninput=()=>{
   $('duration').setCustomValidity('');
   $('slot').setCustomValidity('');
 };
@@ -794,12 +831,12 @@ function paint(){
   const line=$('line'+bar);
   line.setAttribute('visibility','visible');
   line.setAttribute('transform','translate('+(X+(exact-16*bar)*W).toFixed(3)+' 0)');
-  const hit=grid[tick]?.t??-1;
-  // The neck and the red cursor always use the same fractional grid position.
-  neck.show(cursorTime>=seconds()?null:grid[tick],exact);
+  const hit=cursorTime>=seconds()?-1:tick;
+  // The same sounding notes drive the neck and the tab, including sustains.
+  neck.show(grid[hit]||[],exact);
   if(hit!==lastHit){
-    if(lastHit>=0)$('note'+lastHit).firstChild.setAttribute('fill','white');
-    if(hit>=0)$('note'+hit).firstChild.setAttribute('fill','#83ead1');
+    for(const n of grid[lastHit]||[])$(noteId(n)).firstChild.setAttribute('fill','white');
+    for(const n of grid[hit]||[])$(noteId(n)).firstChild.setAttribute('fill','#83ead1');
     lastHit=hit;
   }
   $('clock').textContent=stamp(cursorTime+take.start);
