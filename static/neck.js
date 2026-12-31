@@ -118,7 +118,13 @@ const neck = (() => {
       key.value='auto';scale.value='minor';
     }
     current=take;
-    prevByNote=new Map(take.notes.map((n,i)=>[n,take.notes[i-1]]));
+    prevByNote=new Map();
+    const previous=[];
+    for(const n of take.notes){
+      const voice=take.part&&take.part!=='lead'?n.s:0;
+      prevByNote.set(n,previous[voice]);
+      previous[voice]=n;
+    }
     guess=suggest(take.notes);
     if(guess.empty)guess.r=9;
     auto.textContent='Auto · '+roots[guess.r]+'m';
@@ -126,25 +132,39 @@ const neck = (() => {
     if(visible)rebuild();
   }
 
-  function show(n,tick){
-    last=n;position=tick;
-    if(!visible||!layer)return;
+  function finger(n,tick){
     // A bend changes pitch without changing the fret under the finger.
     // Keep the orange finger at the source and show a ring at the target.
-    const u=n?Math.min(1,Math.max(0,(tick-n.t)/n.d)):0;
-    const bend=n&&['bend','release'].includes(n.fx);
-    const trill=n&&n.fx==='trill'&&Math.floor(8*u)%2===1;
+    const u=Math.min(1,Math.max(0,(tick-n.t)/n.d));
+    const bend=['bend','release'].includes(n.fx);
+    const trill=n.fx==='trill'&&Math.floor(8*u)%2===1;
     const raised=bend&&u>=.45&&(n.fx!=='release'||u<.9);
-    const prev=n&&prevByNote.get(n);
+    const prev=prevByNote.get(n);
     const slide=prev&&n.fx==='slide'&&prev.s===n.s&&u<.25;
-    const f=n?(trill?n.f+n.amount:slide?Math.round(prev.f+(n.f-prev.f)*u*4):n.f):0;
-    const id=n?[n.t,f,!!raised].join('/'):'rest';
+    const f=trill?n.f+n.amount:slide?Math.round(prev.f+(n.f-prev.f)*u*4):n.f;
+    return {n,f,bend,raised};
+  }
+
+  function show(notes,tick){
+    last=notes;position=tick;
+    if(!visible||!layer)return;
+    const fingers=(Array.isArray(notes)?notes:notes?[notes]:[]).map(n=>finger(n,tick));
+    const id=fingers.map(({n,f,raised})=>[n.t,n.s,f,raised].join('/')).join(',')||'rest';
     if(drawn===id)return;
     drawn=id;
     for(const chip of chipRefs)chip.classList.remove('current');
-    if(!n){
-      layer.innerHTML='';readout.textContent='Rest';return;
-    }
+    const names=[];
+    layer.innerHTML=fingers.map(item=>marker(item,names)).join('');
+    readout.textContent=names.join('  /  ')||'Rest';
+    if(!fingers.length)return;
+    // Center a chord as a group instead of bouncing between its strings.
+    const points=fingers.map(({f})=>x(f)*map.clientWidth/1168);
+    const left=Math.min(...points),right=Math.max(...points);
+    if(left<scroll.scrollLeft+25 || right>scroll.scrollLeft+scroll.clientWidth-25)
+      scroll.scrollLeft=Math.max(0,(left+right-scroll.clientWidth)/2);
+  }
+
+  function marker({n,f,bend,raised},names){
     const fretPitch=openMidi[n.s]+f;
     const target=fretPitch+(raised?n.amount:0);
     const note=palette[pc(target)];
@@ -152,7 +172,7 @@ const neck = (() => {
     const name=m=>palette[pc(m)]?.name||flats[pc(m)];
     const pitchName=m=>name(m)+(Math.floor(m/12)-1);
     const currentName=bend?pitchName(midi(n))+' → '+pitchName(midi(n)+n.amount)+(n.fx==='release'?' ↘':''):pitchName(target);
-    readout.textContent=currentName+'  ·  '+strings[n.s]+' '+f+'  ·  '+(note?note.degree:'Outside scale');
+    names.push(currentName+'  ·  '+strings[n.s]+' '+f+'  ·  '+(note?note.degree:'Outside scale'));
     const color=note?'#ff835c':'#ffd06a', cy=y(n.s), cx=x(f);
     const baseItem=palette[pc(fretPitch)];
     const word=labels.value==='degree'&&baseItem?baseItem.degree:name(fretPitch);
@@ -164,12 +184,7 @@ const neck = (() => {
       svg+='<circle cx="'+goal+'" cy="'+cy+'" r="12" fill="#102735" stroke="'+mark+'" stroke-width="'+(raised?3.8:2)+'"/>';
       svg+=text(goal,cy+4.5,name(midi(n)+n.amount),13,mark,750);
     }
-    layer.innerHTML=svg;
-    // Small screens display a scrollable part of the neck. Keep the sounding
-    // fret in view, without recentering on every note of a rapid phrase.
-    const px=cx*map.clientWidth/1168;
-    if(px<scroll.scrollLeft+25 || px>scroll.scrollLeft+scroll.clientWidth-25)
-      scroll.scrollLeft=Math.max(0,px-scroll.clientWidth*.5);
+    return svg;
   }
 
   function display(on){

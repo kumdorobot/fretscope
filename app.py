@@ -25,11 +25,14 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 import engine
 import scores
 import portable
+import polyphony
+from neural_guitar import MODEL as GUITAR_MODEL
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('FRETSCOPE_DATA', ROOT/'data')).expanduser().resolve()
 DEMUCS = os.environ.get('FRETSCOPE_DEMUCS') or shutil.which('demucs')
 PITCH_PYTHON = os.environ.get('FRETSCOPE_PITCH_PYTHON')
+GUITAR_PYTHON = os.environ.get('FRETSCOPE_GUITAR_PYTHON')
 RATE = 44100
 LIMIT = 900  # maximum song length in seconds
 
@@ -48,7 +51,7 @@ class Note(BaseModel):
 
 class Changes(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    notes: list[Note] = Field(max_length=4000)
+    notes: list[Note] = Field(max_length=6*180*16)  # six strings at 240 BPM for three minutes
     version: int = Field(ge=0)
 
 
@@ -59,6 +62,7 @@ class Analysis(BaseModel):
     low: int = Field(ge=40, le=76)
     home: int = Field(ge=0, le=engine.MAX_FRET)
     source: Literal['mix','guitar','blank'] = 'mix'
+    part: Literal['lead','double','chords'] = 'lead'
     detector: Literal['auto','spectral','hybrid'] = 'auto'
     mode: Literal['playable','original'] = 'playable'
     align: bool = True
@@ -203,14 +207,15 @@ def takes():
         # Leave the much larger waveforms and note arrays on the server.
         conn.row_factory=sqlite3.Row
         rows=conn.execute("""SELECT id,version,json_extract(body,'$.name') AS name,
-                             json_extract(body,'$.source') AS source,
+                             json_extract(body,'$.source') AS source, json_extract(body,'$.part') AS part,
                              COALESCE(json_extract(body,'$.mode'),
                                CASE WHEN json_extract(body,'$.detector') IS NOT NULL AND
                                  json_extract(body,'$.source')!='blank' THEN 'original' END) AS mode,
                              json_extract(body,'$.asset') AS asset,json_extract(body,'$.start') AS start,
                              json_extract(body,'$.end') AS end,json_array_length(body,'$.notes') AS notes
                              FROM tabs ORDER BY rowid DESC""")
-        return dict(items=[dict(row) for row in rows],demucs=bool(DEMUCS),neural=bool(PITCH_PYTHON))
+        return dict(items=[dict(row) for row in rows],demucs=bool(DEMUCS),neural=bool(PITCH_PYTHON),
+                    gaps=bool(GUITAR_PYTHON and GUITAR_MODEL.is_file()))
 
 
 @app.delete('/api/takes/{key}')
@@ -315,20 +320,59 @@ def separate(audio, start, end):
     return token
 
 
+def predictions(python, script, samples, *args):
+    # Each detector owns its CUDA context only until the subprocess exits.
+    with tempfile.TemporaryDirectory(dir=DATA) as tmp:
+        src, dest = Path(tmp)/'clip.npy', Path(tmp)/'predictions.npz'
+        np.save(src, samples, allow_pickle=False)
+        run([python, str(ROOT/script), str(src), str(dest), *args], timeout=1800)
+        try:
+            with np.load(dest, allow_pickle=False) as result:
+                return dict(result)
+        except (ValueError, OSError, EOFError) as exc:
+            raise HTTPException(422, 'Failed to read pitch predictions.') from exc
+
+
 def neural_frames(samples, low):
-    """Exchange only the selected mono clip and 10 ms predictions with PyTorch."""
     if not PITCH_PYTHON:
         raise HTTPException(422, 'Run bash setup-stems.sh and restart to use CREPE.')
-    with tempfile.TemporaryDirectory(dir=DATA) as tmp:
-        src, dest = Path(tmp)/'clip.npy', Path(tmp)/'frames.npz'
-        np.save(src, samples, allow_pickle=False)
-        run([PITCH_PYTHON, str(ROOT/'neural_pitch.py'), str(src), str(dest), str(low)], timeout=1800)
-        with np.load(dest, allow_pickle=False) as result:
-            frames = result['frequency'], result['strength']
-            expected = len(samples)//160 + 1
-            if any(v.shape != (expected,) or not np.isfinite(v).all() for v in frames):
-                raise HTTPException(422, 'CREPE returned invalid pitch frames.')
-            return frames, str(result['device'])
+    result = predictions(PITCH_PYTHON, 'neural_pitch.py', samples, str(low))
+    frames = result['frequency'], result['strength']
+    expected = len(samples)//160 + 1
+    if any(v.shape != (expected,) or not np.isfinite(v).all() for v in frames):
+        raise HTTPException(422, 'CREPE returned invalid pitch frames.')
+    return frames, str(result['device'])
+
+
+def detect(body, x, mix, bpm, cells):
+    if body.source == 'blank':
+        return [], None, None, False
+    if body.part != 'lead':
+        result = predictions(GUITAR_PYTHON, 'neural_guitar.py', x)
+        events = result.get('events')
+        if (events is None or events.ndim != 2 or events.shape[1] != 4
+                or not np.isfinite(events).all() or 'device' not in result
+                or (events[:, 2] % 1 != 0).any()
+                or (events[:, 3] < 0).any() or (events[:, 3] > 1).any()):
+            raise HTTPException(422, 'Guitar-GAPS returned invalid notes.')
+        notes = polyphony.transcribe(events, bpm, body.low, body.home, cells, body.part, body.mode)
+        return notes, 'gaps', str(result['device']), False
+
+    # Only automatic lead detection may fall back to Spectral. A failed
+    # polyphonic request must never silently become a single-note take.
+    neural, device, fallback = None, None, False
+    auto = body.detector=='auto' and body.source=='guitar' and PITCH_PYTHON
+    if auto or body.detector=='hybrid':
+        try:
+            neural, device = neural_frames(x,body.low)
+        except (HTTPException, ValueError, OSError) as exc:
+            if not auto:
+                if isinstance(exc,HTTPException):
+                    raise
+                raise HTTPException(422,'Failed to read CREPE results.') from exc
+            fallback=True
+    notes = engine.transcribe(x,bpm,body.low,body.home,neural,mode=body.mode,mix=mix)
+    return notes, 'hybrid' if neural else 'spectral', device, fallback
 
 
 @app.post('/api/takes/{key}/analyze')
@@ -338,6 +382,11 @@ def analyze(key: str, body: Analysis):
     # Decimal times such as 0.032 to 0.282 can lose precision in subtraction.
     if not .25-1e-9<=end-start<=180.0001 or 0<body.bpm<40:
         raise HTTPException(422,'Select 0.25–180 seconds. Set 40–240 BPM or use Auto.')
+    if body.part != 'lead' and body.source != 'blank':
+        if body.detector != 'auto':
+            raise HTTPException(422, 'Choose Auto pitch for Guitar-GAPS.')
+        if not GUITAR_PYTHON or not GUITAR_MODEL.is_file():
+            raise HTTPException(422, 'Run bash setup-guitar.sh and restart to enable Guitar-GAPS.')
     path=DATA/(info['asset']+'.wav')
     # Detect the tempo from the mix: isolated guitar may have no drums.
     _,raw=wavfile.read(path,mmap=True)
@@ -354,47 +403,31 @@ def analyze(key: str, body: Analysis):
     stem=None
     # Keep the aligned mix on the stem's clock. Separation can attenuate
     # the odd harmonics that distinguish a note from its octave.
-    mix = x if body.source=='guitar' and body.mode=='playable' else None
+    mix = x if body.source=='guitar' and body.mode=='playable' and body.part=='lead' else None
     if body.source=='guitar':
         if info['stem'] and abs(info['start']-start)<.0001 and abs(info['end']-end)<.0001:
             stem=info['stem']
         else:
             stem=separate(path,start,end)
-        rate,guitar=wavfile.read(DATA/(stem+'-guitar.wav'))
-        x=resample_poly(guitar.mean(axis=1,dtype='f')/32768,engine.SR,rate)
-    # Auto uses neural pitch on isolated guitar only. For a whole mix CREPE
-    # can follow the singer or bass. Keep explicit Hybrid available to compare.
-    neural, device, fallback = None, None, False
-    auto = body.detector=='auto' and stem and PITCH_PYTHON
-    if body.source!='blank' and (auto or body.detector=='hybrid'):
-        try:
-            neural, device = neural_frames(x,body.low)
-        except (HTTPException, ValueError, OSError) as exc:
-            if not auto:
-                if stem and stem!=info['stem']:
-                    for part in ('guitar','backing'):
-                        (DATA/(stem+'-'+part+'.wav')).unlink(missing_ok=True)
-                if isinstance(exc,HTTPException):
-                    raise
-                raise HTTPException(422,'Failed to read CREPE results.') from exc
-            fallback=True
-    notes=[] if body.source=='blank' else engine.transcribe(
-        x,bpm,body.low,body.home,neural,mode=body.mode,mix=mix)
-    info['mode'] = None if body.source=='blank' else body.mode
-    info.update(alignment_ms=round(delay*1000), device=device, fallback=fallback,
-                detector='hybrid' if neural else 'spectral', low=body.low, home=body.home)
-    cells=math.ceil((end-start)*bpm/15-1e-6)
-    notes=[n for n in notes if n['t']<cells]
-    for n in notes:
-        n['d']=min(n['d'],cells-n['t'],64)
-    # An analysis always creates a sibling take. All takes share one source WAV.
-    del info['id'], info['version']
     new_stem=stem and stem!=info['stem']
-    info.update(bpm=bpm,notes=notes,start=start,end=end,stem=stem,source=body.source)
     try:
+        if stem:
+            rate,guitar=wavfile.read(DATA/(stem+'-guitar.wav'))
+            x=resample_poly(guitar.mean(axis=1,dtype='f')/32768,engine.SR,rate)
+        cells=math.ceil((end-start)*bpm/15-1e-6)
+        notes, detector, device, fallback = detect(body, x, mix, bpm, cells)
+        notes=[n for n in notes if n['t']<cells]
+        for n in notes:
+            n['d']=min(n['d'],cells-n['t'],64)
+        # An analysis always creates a sibling take. All takes share one source WAV.
+        del info['id'], info['version']
+        info.update(bpm=bpm,notes=notes,start=start,end=end,stem=stem,source=body.source,
+                    part=body.part,mode=None if body.source=='blank' else body.mode,
+                    alignment_ms=round(delay*1000),device=device,fallback=fallback,
+                    detector=detector,low=body.low,home=body.home)
         return save_new(info,parent=key)
-    except HTTPException as exc:
-        if exc.status_code==409 and new_stem:
+    except Exception:
+        if new_stem:
             for part in ('guitar','backing'):
                 (DATA/(stem+'-'+part+'.wav')).unlink(missing_ok=True)
         raise
@@ -404,14 +437,19 @@ def edited(key, body):
     info=fetch(key)
     if body.version!=info['version']:
         raise HTTPException(409,'Another tab saved changes. Reload before editing.')
-    cursor=0
+    voices = polyphony.VOICES[info.get('part','lead')]
+    ends = [0]*6
+    previous = 0
     limit=math.ceil((info['end']-info['start'])*info['bpm']/15-1e-6)
     for n in body.notes:
         if n.fx=='trill' and n.f+n.amount>engine.MAX_FRET:
             raise HTTPException(422,'Both trill frets must be on the neck. Try a bend instead.')
-        if n.t<cursor or n.t+n.d>limit:
-            raise HTTPException(422,'Notes overlap or extend past this take.')
-        cursor=n.t+n.d
+        if n.t<previous or n.t+n.d>limit:
+            raise HTTPException(422,'Notes must be ordered and fit inside this take.')
+        if ends[n.s]>n.t or sum(end>n.t for end in ends)>=voices:
+            raise HTTPException(422,'Notes overlap on one string or exceed the selected part.')
+        ends[n.s]=n.t+n.d
+        previous=n.t
     info.update(notes=[n.model_dump(exclude_none=True) for n in body.notes],name=body.name)
     return info
 
@@ -438,7 +476,7 @@ def render(key: str, fmt: Literal['wav','pdf','mid','musicxml','json','html'], b
     if fmt=='wav':
         return Response(engine.guide(info),media_type='audio/wav')
     if fmt=='json':
-        return {k:info[k] for k in ('name','start','end','bpm','notes','mode') if k in info}
+        return {k:info[k] for k in ('name','start','end','bpm','notes','mode','part') if k in info}
     writer,mime=scores.FORMATS[fmt]
     return Response(writer(info),media_type=mime)
 

@@ -907,6 +907,35 @@ class WorkflowTests(unittest.TestCase):
         self.client.put(path,json=data).raise_for_status()
         self.assertEqual(app.fetch(key)['notes'],notes)
 
+    def test_guitar_gaps_and_manual_chords(self):
+        url='/api/takes/demo/analyze'
+        data=dict(start=1,end=3,bpm=120,low=40,home=8,align=False,part='double')
+        with patch.object(app,'GUITAR_PYTHON',None):
+            self.assertEqual(self.client.post(url,json=data).status_code,422)
+            manual=self.client.post(url,json=dict(data,source='blank',part='chords')).raise_for_status().json()
+        events=np.array([[0,.5,67,.85],[.002,.25,63,.8],[.01,.25,58,.9]])
+        with patch.object(app,'GUITAR_PYTHON','worker'), patch.object(app,'GUITAR_MODEL',Path(__file__)), \
+             patch.object(app,'predictions',return_value=dict(events=events,device='cpu')) as worker:
+            result=self.client.post(url,json=data).raise_for_status().json()
+            self.assertEqual(worker.call_args.args[:2],('worker','neural_guitar.py'))
+            self.assertEqual((result['part'],result['detector'],result['device']),('double','gaps','cpu'))
+            self.assertEqual(len(result['notes']),2)
+            worker.return_value=dict(events=np.array([[0,.5,65,np.nan]]),device='cuda')
+            self.assertEqual(self.client.post(url,json=data).status_code,422)
+        body=dict(name='Two strings',version=0,notes=result['notes'])
+        path='/api/takes/'+result['id']
+        self.client.put(path,json=body).raise_for_status()
+        extra=dict(t=1,d=1,s=0,f=5,fx='pick',amount=2)
+        body['notes'].append(extra)
+        self.assertEqual(self.client.put(path,json=dict(body,version=1)).status_code,422)
+        path='/api/takes/'+manual['id']
+        self.client.put(path,json=body).raise_for_status()
+        body['version']=1
+        self.assertEqual(self.client.post(path+'/render/json',json=body).json()['part'],'chords')
+        extra['s']=body['notes'][0]['s']
+        self.assertEqual(self.client.put(path,json=body).status_code,422)
+        self.assertEqual(self.client.get(path).json()['notes'][-1]['s'],0)
+
     def test_minimum_passage(self):
         # Subtracting these two floats gives slightly less than 0.25.
         data=dict(start=.032,end=.282,low=52,bpm=120,home=10,source='blank')

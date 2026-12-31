@@ -18,6 +18,9 @@ if [[ -x .stems/bin/demucs ]]; then export FRETSCOPE_DEMUCS="${FRETSCOPE_DEMUCS:
 if [[ -x .stems/bin/python ]] && .stems/bin/python -c 'import importlib.util, sys; sys.exit(importlib.util.find_spec("torchcrepe") is None)'; then
   export FRETSCOPE_PITCH_PYTHON="${FRETSCOPE_PITCH_PYTHON:-$PWD/.stems/bin/python}"
 fi
+if [[ -x .stems/bin/python && -f "${FRETSCOPE_GAPS_MODEL:-.stems/guitar-gaps.pth}" ]]; then
+  export FRETSCOPE_GUITAR_PYTHON="${FRETSCOPE_GUITAR_PYTHON:-$PWD/.stems/bin/python}"
+fi
 echo "FretScope is starting at http://127.0.0.1:8765"
 if [[ "${1:-}" == --open ]]; then
   # Open the Windows browser only when the demo and database are ready.

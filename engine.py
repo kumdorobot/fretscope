@@ -1330,13 +1330,21 @@ def contour(n, u, prev=None):
     return np.zeros_like(u)
 
 
+def with_previous(project):
+    """A polyphonic slide starts on its own string. Preserve legacy lead slides."""
+    previous = {}
+    for n in project['notes']:
+        voice = n['s'] if project.get('part','lead') != 'lead' else 0
+        yield n, previous.get(voice)
+        previous[voice] = n
+
+
 def guide(project):
     """Synthesize the current edit. Integrating frequency avoids phase jumps."""
     rate=24000
     y=np.zeros(round((project['end']-project['start'])*rate), dtype='f')
     step=15/project['bpm']
-    prev=None
-    for n in project['notes']:
+    for n, prev in with_previous(project):
         start=round(n['t']*step*rate)
         size=min(round(n['d']*step*rate),len(y)-start)
         if size<=0:
@@ -1350,7 +1358,9 @@ def guide(project):
         fade=.016 if n['fx'] in ('hammer','pull') else .003
         env=np.minimum(1,t/fade)*np.minimum(1,(size/rate-t)/.009)*np.exp(-.54*t)
         y[start:start+size] += voice*env
-        prev=n
+    # Leave single notes at their usual level. Attenuate the whole take
+    # only when summing ringing strings would overflow the 16-bit output.
+    gain = min(20500, 32000/max(1, float(np.max(np.abs(y), initial=0))))
     stream=io.BytesIO()
-    wavfile.write(stream,rate,(y*20500).astype('<i2'))
+    wavfile.write(stream,rate,(y*gain).astype('<i2'))
     return stream.getvalue()
